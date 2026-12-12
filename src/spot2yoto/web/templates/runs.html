@@ -1,0 +1,5 @@
+{% extends 'base.html' %}{% from 'macros.html' import history %}
+{% block title %}Runs{% endblock %}{% block content %}
+<h1>Run history</h1><section class="panel">{{ history(runs) }}
+{% if next_cursor %}<a href="{{ url_for('runs',cursor=next_cursor) }}">Older runs →</a>{% endif %}</section>
+{% endblock %}

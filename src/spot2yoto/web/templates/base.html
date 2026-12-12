@@ -1,0 +1,29 @@
+{% from "macros.html" import csrf with context %}
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}Home{% endblock %} · Spot2Yoto</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <script defer src="/static/dashboard.js"></script>
+</head>
+<body>
+<header><div class="shell bar">
+  <a class="brand" href="/"><span class="mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>Spot2Yoto</a>
+  {% if current_user.is_authenticated %}
+  <nav aria-label="Main">
+    {% for path,label in [('/','Overview'),('/runs','Runs'),('/connections','Connections'),('/schedule','Schedule'),('/settings/security','Security')] %}
+    <a href="{{ path }}" {% if request.path==path or request.path.startswith(path+'/') %}aria-current="page"{% endif %}>{{ label }}</a>
+    {% endfor %}
+  </nav>
+  <form method="post" action="/logout">{{ csrf() }}<button class="link">Sign out</button></form>
+  {% endif %}
+</div></header>
+<main class="shell">
+  {% for kind,message in get_flashed_messages(with_categories=true) %}
+  <p role="alert" class="notice {{ kind }}">{{ message }}</p>
+  {% endfor %}
+  {% block content %}{% endblock %}
+</main>
+</body></html>

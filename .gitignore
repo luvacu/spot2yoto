@@ -18,3 +18,17 @@ config.yaml
 .cache/
 downloads/
 _version.py
+setup/
+legacy/
+credentials/
+web-private/
+data/
+.env.*
+*.db-*
+*.sqlite-*
+*.bak
+*.log
+.spotify_cache
+.pytest_cache/
+.ruff_cache/
+*.mp3

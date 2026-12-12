@@ -1,0 +1,22 @@
+{% extends 'base.html' %}{% from 'macros.html' import badge,diff with context %}
+{% block title %}Run details{% endblock %}{% block content %}
+<p><a href="/runs">‹ Run history</a></p>
+<div class="heading"><h1>{{ run.mode|capitalize }} · {{ run.trigger }}</h1>{{ badge(run.status) }}</div>
+<p>{{ run.requested_at|stamp }} {% if run.finished_at and run.started_at %} · {{ run.finished_at-run.started_at }} seconds{% endif %}
+{% for k,v in (run.counts|json_decode).items() %} · {{ v }} {{ k|replace('_',' ') }}{% endfor %}</p>
+{% if run.status in ['queued','running'] %}<div class="notice" data-active="/runs/{{ run.id }}/events" role="status"><span id="progress">Waiting for the worker…</span> <a href="/runs/{{ run.id }}">Refresh</a></div>{% endif %}
+{% if run.reason %}<p class="notice">{{ run.reason|replace('_',' ')|capitalize }}. {% if run.reason=='no_matches' %}Check for Spotify playlist URLs in Yoto card descriptions.{% elif run.reason=='auth_required' %}<a href="/connections">Check authorizations</a>{% endif %}</p>{% endif %}
+{% for account in accounts %}{% set info=account.data|json_decode %}
+<p><strong>{{ info.label or 'Yoto account' }}</strong> {{ badge(account.outcome) }} {{ (info.error_code or '')|replace('_',' ') }}</p>{% endfor %}
+{% for item in cards %}{% set info=item.data|json_decode %}
+<section class="panel"><div class="heading"><h2><a href="{{ url_for('card_detail',connection=item.connection_id,card=item.card_id) }}">{{ info.title or item.card_id }}</a></h2>{{ badge(item.outcome) }}</div>
+{% if info.error_code %}<p class="notice error">{{ info.error_code|replace('_',' ')|capitalize }}.
+{% if item.outcome=='uncertain' %}Yoto hasn’t confirmed the update. Check the card before retrying.
+{% elif info.error_code=='review_required' %}Run a new preview to review this change.
+{% elif info.error_code=='auth_required' %}<a href="/connections">Reconnect your account</a>
+{% else %}Check your source playlists and retry with a preview.{% endif %}</p>{% endif %}
+{{ diff(info.diff) }}</section>{% endfor %}
+<section class="panel"><h2>Run log</h2><ol class="log" id="events">
+{% for event in events %}<li data-id="{{ event.sequence }}"><small>{{ event.timestamp|stamp }} · {{ event.severity }}</small>{{ event.code|replace('_',' ')|capitalize }} {% for k,v in (event.fields|json_decode).items() if k not in ('account_id','card_id') %} · {{ k|replace('_',' ') }} {{ v }}{% endfor %}</li>{% endfor %}
+</ol>{% if events|length==100 %}<a href="?after={{ events[-1].sequence }}">Next events →</a>{% endif %}</section>
+{% endblock %}

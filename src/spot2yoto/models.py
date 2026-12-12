@@ -2,52 +2,20 @@
 
 from __future__ import annotations
 
-from datetime import datetime
-from pydantic import BaseModel, Field
-
+from pydantic import BaseModel
 
 # --- Config models ---
 
 
-class YotoConfig(BaseModel):
-    client_id: str = ""
-
-
-class SpotifyConfig(BaseModel):
-    client_id: str = ""
-    client_secret: str = ""
-
-
 class DownloadConfig(BaseModel):
     format: str = "mp3"
-    output_dir: str = "~/.cache/spot2yoto/downloads"
+    output_dir: str = "/cache/downloads"
 
 
 class SyncConfig(BaseModel):
     max_retries: int = 3
     transcode_poll_interval: int = 2
     transcode_poll_max_attempts: int = 60
-
-
-class AppConfig(BaseModel):
-    yoto: YotoConfig = Field(default_factory=YotoConfig)
-    spotify: SpotifyConfig = Field(default_factory=SpotifyConfig)
-    download: DownloadConfig = Field(default_factory=DownloadConfig)
-    sync: SyncConfig = Field(default_factory=SyncConfig)
-
-
-# --- Token models ---
-
-
-class TokenData(BaseModel):
-    access_token: str
-    refresh_token: str
-    token_type: str = "Bearer"
-    expires_at: float = 0.0
-
-    @property
-    def is_expired(self) -> bool:
-        return datetime.now().timestamp() >= self.expires_at
 
 
 # --- Spotify data models ---

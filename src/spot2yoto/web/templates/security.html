@@ -1,0 +1,14 @@
+{% extends 'base.html' %}{% from 'macros.html' import passwords %}
+{% block title %}Security{% endblock %}{% block content %}
+<h1>Security</h1><div class="grid"><section class="panel"><h2>Confirm your identity</h2>
+<p>Confirm your password to authorize sensitive actions for five minutes. Return to the action to complete it.</p>
+<form method="post">{{ csrf() }}
+<label>Current password<input type="password" required name="current_password" autocomplete="current-password"></label>
+<button name="action" value="reauthenticate">Confirm password</button>
+<details><summary>Replace recovery code</summary><p>The old code will stop working immediately.</p>
+<button name="action" value="recovery">Generate new recovery code</button></details>
+</form></section>
+<section class="panel"><h2>Change password</h2><form method="post">{{ csrf() }}
+<label>Current password<input type="password" required name="current_password" autocomplete="current-password"></label>
+{{ passwords() }}<button name="action" value="password">Change password</button></form></section></div>
+<p><a href="/settings/import">Import legacy data</a></p>{% endblock %}

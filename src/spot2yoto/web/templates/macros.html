@@ -1,0 +1,42 @@
+{% macro csrf() -%}<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">{%- endmacro %}
+{% macro badge(value) -%}<span class="badge {{ value }}">{{ value|replace('_',' ')|capitalize }}</span>{%- endmacro %}
+{% macro passwords() %}
+<label>New password<input required type="password" name="password" minlength="14" maxlength="1024" autocomplete="new-password"></label>
+<small>Use at least 14 characters.</small>
+<label>Repeat password<input required type="password" name="password_confirm" minlength="14" maxlength="1024" autocomplete="new-password"></label>
+{% endmacro %}
+{% macro actions(account='',card='') %}
+<form class="actions" action="/runs" method="post">{{ csrf() }}
+{% if account %}<input type="hidden" name="account_id" value="{{ account }}">{% endif %}
+{% if card %}<input type="hidden" name="card_id" value="{{ card }}">{% endif %}
+<button class="secondary" name="mode" value="preview">Preview</button>
+<button name="mode" value="sync">Sync now</button>
+</form>
+{% endmacro %}
+{% macro history(rows) %}
+{% for run in rows %}
+<a class="row run" href="/runs/{{ run.id }}">
+  <div><strong>{{ run.mode|capitalize }}</strong> · {{ run.trigger|capitalize }}<small>{{ run.requested_at|stamp }}</small></div>
+  <div>{{ badge(run.status) }} <span aria-hidden="true">›</span></div>
+</a>
+{% else %}<p class="empty">No runs yet. Start with a preview to check your cards.</p>{% endfor %}
+{% endmacro %}
+{% macro diff(changes) %}
+{% if changes %}
+{% if changes.added is defined %}<p>{{ changes.added|length }} additions · {{ changes.removed|length }} removals{% if changes.order_changed %} · Order changed{% endif %}</p>{% endif %}
+{% for key,label in [('before','Current'),('after','Proposed')] %}
+{% if changes[key ~ '_titles'] is defined %}
+<details {% if changes.review_id %}open{% endif %}><summary>{{ label }} · {{ changes[key ~ '_title'] }}</summary>
+<ol>{% for title in changes[key ~ '_titles'] %}<li>{{ title }}</li>{% else %}<li>Empty</li>{% endfor %}</ol></details>
+{% endif %}{% endfor %}
+{% for key in ['added','removed'] %}{% if changes[key] %}
+<details><summary>{{ key|capitalize }} tracks</summary><ol>{% for track in changes[key] %}<li>{{ changes.get('track_titles',{}).get(track,track) }}</li>{% endfor %}</ol></details>
+{% endif %}{% endfor %}
+{% if changes.review_id %}
+<p class="notice">This change needs your approval. Check the track list before replacing the content on Yoto. Approval expires in 15 minutes.</p>
+<form action="/reviews/{{ changes.review_id }}/apply" method="post">{{ csrf() }}
+<label class="check"><input type="checkbox" required name="confirm" value="yes"> Replace the content on this card</label>
+<button>Apply reviewed changes</button></form>
+{% endif %}
+{% endif %}
+{% endmacro %}

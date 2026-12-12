@@ -4,19 +4,18 @@ from __future__ import annotations
 
 import hashlib
 import mimetypes
+import random
 import re
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Self
 
 import httpx
 
 from spot2yoto.exceptions import TranscodeError, UploadError, YotoAPIError
 from spot2yoto.models import (
-    TokenData,
     YotoCard,
-    YotoChapter,
     YotoContentPayload,
     YotoTranscodeResult,
     YotoUploadUrl,
@@ -27,60 +26,76 @@ MAX_RETRY_AFTER = 60
 
 
 class YotoClient:
-    def __init__(self, tokens: TokenData, client_id: str = "", account_name: str = "default"):
-        self._tokens = tokens
-        self._client_id = client_id
-        self._account_name = account_name
+    def __init__(self, access_token):
+        self._access_token = access_token
         self._client = httpx.Client(
             base_url=API_BASE,
-            headers={"Authorization": f"Bearer {tokens.access_token}"},
-            timeout=60.0,
+            headers={"Authorization": f"Bearer {access_token(False)}"},
+            timeout=httpx.Timeout(connect=10, read=60, write=120, pool=10),
+            follow_redirects=False,
         )
 
     def close(self) -> None:
         self._client.close()
 
-    def __enter__(self) -> YotoClient:
+    def __enter__(self) -> Self:
         return self
 
     def __exit__(self, *args: object) -> None:
         self.close()
 
     def _refresh_if_expired(self, force: bool = False) -> None:
-        if (force or self._tokens.is_expired) and self._client_id:
-            from spot2yoto.yoto_auth import refresh_access_token, save_tokens
-
-            self._tokens = refresh_access_token(self._client_id, self._tokens.refresh_token)
-            save_tokens(self._tokens, account_name=self._account_name)
-            self._client.headers["Authorization"] = f"Bearer {self._tokens.access_token}"
+        self._client.headers["Authorization"] = f"Bearer {self._access_token(force)}"
 
     def _request(self, method: str, path: str, **kwargs: Any) -> dict:
         self._refresh_if_expired()
         max_retries = 3
         for attempt in range(max_retries):
-            resp = self._client.request(method, path, **kwargs)
+            try:
+                resp = self._client.request(method, path, **kwargs)
+            except httpx.HTTPError as exc:
+                if method == "GET" and attempt < max_retries - 1:
+                    time.sleep(min(2**attempt + random.random(), 5))
+                    continue
+                raise YotoAPIError("Yoto request unavailable") from exc
+            if (
+                method == "GET"
+                and resp.status_code in (500, 502, 503, 504)
+                and attempt < max_retries - 1
+            ):
+                time.sleep(min(2**attempt + random.random(), 5))
+                continue
             # Check for rate limit in body regardless of status code —
             # Yoto sometimes returns rate limits with non-429 status codes
             body_retry = _parse_retry_after(resp, fallback=0)
             if body_retry > MAX_RETRY_AFTER:
                 _raise_rate_limit_error(body_retry)
+            if resp.status_code == 429 and method != "GET":
+                raise YotoAPIError("Yoto rate limited the request", status_code=429)
             if resp.status_code == 429:
-                retry_after = body_retry or 2 ** attempt
+                retry_after = body_retry or 2**attempt
                 if retry_after > MAX_RETRY_AFTER:
                     _raise_rate_limit_error(retry_after)
                 time.sleep(retry_after)
                 continue
-            if resp.status_code == 401 and self._client_id and attempt < max_retries - 1:
+            if (
+                resp.status_code == 401
+                and self._access_token
+                and method == "GET"
+                and attempt < max_retries - 1
+            ):
                 self._refresh_if_expired(force=True)
                 continue
             ok = {200, 201} if method == "POST" else {200}
             if resp.status_code not in ok:
                 raise YotoAPIError(
-                    f"{method} {path} failed ({resp.status_code}): {resp.text}",
+                    f"Yoto request failed ({resp.status_code})",
                     status_code=resp.status_code,
                 )
             return resp.json()
-        raise YotoAPIError(f"{method} {path} failed after {max_retries} retries", status_code=429)
+        raise YotoAPIError(
+            f"{method} {path} failed after {max_retries} retries", status_code=429
+        )
 
     def _get(self, path: str, **kwargs: Any) -> dict:
         return self._request("GET", path, **kwargs)
@@ -107,51 +122,90 @@ class YotoClient:
 
     def list_myo_cards(self) -> list[YotoCard]:
         """List only user-created MYO cards."""
-        data = self._get("/content/mine")
+        from urllib.parse import urlsplit
+
         cards = []
-        for c in data.get("cards", []):
-            cards.append(
-                YotoCard(
-                    card_id=c["cardId"],
-                    title=c.get("title", ""),
-                    description=c.get("metadata", {}).get("description", ""),
+        path = "/content/mine"
+        seen = set()
+        for _ in range(1000):
+            if path in seen:
+                raise YotoAPIError("Repeated card page")
+            seen.add(path)
+            data = self._get(path)
+            entries = data.get("cards")
+            if not isinstance(entries, list):
+                raise YotoAPIError("Incomplete card listing")
+            for c in entries:
+                if not isinstance(c, dict) or not isinstance(c.get("cardId"), str):
+                    raise YotoAPIError("Invalid card listing")
+                cards.append(
+                    YotoCard(
+                        card_id=c["cardId"],
+                        title=c.get("title", ""),
+                        description=c.get("metadata", {}).get("description", ""),
+                    )
                 )
-            )
-        return cards
+            next_page = data.get("next")
+            if not next_page:
+                return cards
+            parsed = urlsplit(next_page)
+            if (
+                parsed.scheme != "https"
+                or parsed.hostname != "api.yotoplay.com"
+                or parsed.username
+                or parsed.password
+                or parsed.port not in (None, 443)
+                or parsed.path != "/content/mine"
+            ):
+                raise YotoAPIError("Invalid card continuation")
+            path = parsed.path + ("?" + parsed.query if parsed.query else "")
+        raise YotoAPIError("Too many card pages")
 
     def get_card(self, card_id: str) -> dict:
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", card_id):
+            raise YotoAPIError("Invalid card ID")
         return self._get(f"/card/{card_id}")
 
     def get_content(self, card_id: str) -> dict:
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", card_id):
+            raise YotoAPIError("Invalid card ID")
         return self._get(f"/content/{card_id}")
 
     # --- Cover image ---
 
     def upload_cover_image(self, image_url: str) -> str:
         """Upload a cover image to Yoto via URL. Returns the Yoto media URL."""
+        _download_image(image_url)
         data = self._post(
             "/media/coverImage/user/me/upload",
             params={"autoconvert": "true", "coverType": "myo", "imageUrl": image_url},
         )
-        return data.get("coverImage", {}).get("mediaUrl", "")
+        media_url = data.get("coverImage", {}).get("mediaUrl", "")
+        if not isinstance(media_url, str):
+            raise UploadError("Invalid cover metadata")
+        from urllib.parse import urlsplit
+
+        if urlsplit(media_url).query or urlsplit(media_url).fragment:
+            raise UploadError("Invalid cover metadata")
+        _validate_media_url(media_url, ("yoto.io", "yotoplay.com"))
+        return media_url
 
     def upload_display_icon(self, image_url: str) -> str:
         """Upload a 16x16 display icon to Yoto from a URL. Returns the media ID."""
         # Download the image first, then upload bytes
-        img_resp = httpx.get(image_url, timeout=30.0)
-        if img_resp.status_code != 200:
-            raise UploadError(
-                f"Failed to download icon image ({img_resp.status_code})",
-                status_code=img_resp.status_code,
-            )
-        content_type = img_resp.headers.get("content-type", "image/jpeg")
+        content_type, image_data = _download_image(image_url)
         data = self._post(
             "/media/displayIcons/user/me/upload",
             params={"autoConvert": "true"},
-            content=img_resp.content,
+            content=image_data,
             headers={"Content-Type": content_type},
         )
-        return data.get("displayIcon", {}).get("mediaId", "")
+        media_id = data.get("displayIcon", {}).get("mediaId", "")
+        if not isinstance(media_id, str) or not re.fullmatch(
+            r"[A-Za-z0-9_-]{1,128}", media_id
+        ):
+            raise UploadError("Invalid icon metadata")
+        return media_id
 
     # --- Upload flow (4 steps) ---
 
@@ -168,17 +222,17 @@ class YotoClient:
         )
 
     def upload_file(self, upload_url: str, file_path: Path) -> None:
-        with open(file_path, "rb") as f:
-            content = f.read()
-        resp = httpx.put(
-            upload_url,
-            content=content,
-            headers={"Content-Type": _audio_content_type(file_path)},
-            timeout=120.0,
-        )
+        destination, host = _validate_media_url(upload_url, ("storage.googleapis.com", "amazonaws.com"))
+        with open(file_path, "rb") as f, httpx.Client(trust_env=False, follow_redirects=False, timeout=120.0) as client:
+            resp = client.put(
+                destination, content=f,
+                headers={"Host": host, "Content-Type": _audio_content_type(file_path),
+                         "Content-Length": str(file_path.stat().st_size)},
+                extensions={"sni_hostname": host},
+            )
         if resp.status_code not in (200, 201):
             raise UploadError(
-                f"File upload failed ({resp.status_code}): {resp.text}",
+                f"File upload failed ({resp.status_code})",
                 status_code=resp.status_code,
             )
 
@@ -188,10 +242,21 @@ class YotoClient:
         interval: int = 2,
         max_attempts: int = 60,
     ) -> YotoTranscodeResult:
-        self._refresh_if_expired()
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", upload_id):
+            raise TranscodeError("Invalid upload ID")
         path = f"/media/upload/{upload_id}/transcoded"
+        deadline = time.monotonic() + min(max_attempts * max(interval, 1) + 60, 300)
         for attempt in range(max_attempts):
-            resp = self._client.get(path, params={"loudnorm": "false"})
+            if time.monotonic() >= deadline:
+                break
+            self._refresh_if_expired()
+            try:
+                resp = self._client.get(path, params={"loudnorm": "false"})
+            except httpx.HTTPError as exc:
+                raise TranscodeError("Transcode check unavailable") from exc
+            if resp.status_code == 401:
+                self._refresh_if_expired(force=True)
+                continue
             body_retry = _parse_retry_after(resp, fallback=0)
             if body_retry > MAX_RETRY_AFTER:
                 _raise_rate_limit_error(body_retry)
@@ -207,7 +272,7 @@ class YotoClient:
                 continue
             if resp.status_code != 200:
                 raise TranscodeError(
-                    f"Transcode check failed ({resp.status_code}): {resp.text}",
+                    f"Transcode check failed ({resp.status_code})",
                     status_code=resp.status_code,
                 )
             data = resp.json()
@@ -223,6 +288,17 @@ class YotoClient:
                         + ", ".join(missing),
                         status_code=None,
                     )
+                if (
+                    not re.fullmatch(r"[a-fA-F0-9]{64}", str(sha))
+                    or not isinstance(info["duration"], (int, float))
+                    or info["duration"] <= 0
+                    or not isinstance(info["fileSize"], int)
+                    or info["fileSize"] <= 0
+                    or _normalise_channels(info["channels"]) not in ("mono", "stereo")
+                    or not isinstance(info["format"], str)
+                    or not info["format"]
+                ):
+                    raise TranscodeError("Invalid transcode metadata")
                 return YotoTranscodeResult(
                     upload_id=upload_id,
                     transcoded_sha256=sha,
@@ -254,6 +330,11 @@ class YotoClient:
         )
 
     # --- Content ---
+
+    def update_content_body(self, card_id: str, body: dict) -> dict:
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", card_id):
+            raise YotoAPIError("Invalid card ID")
+        return self._post("/content", json={**body, "cardId": card_id})
 
     def create_card_content(self, payload: YotoContentPayload) -> dict:
         """Create a new MYO card with content."""
@@ -287,7 +368,7 @@ def _parse_retry_after(resp: httpx.Response, fallback: int) -> int:
 
 def _raise_rate_limit_error(retry_after: int) -> None:
     """Raise a friendly rate-limit error with a human-readable retry time."""
-    retry_at = datetime.now(timezone.utc) + timedelta(seconds=retry_after)
+    retry_at = datetime.now(UTC) + timedelta(seconds=retry_after)
     local_retry = retry_at.astimezone().strftime("%Y-%m-%d %H:%M %Z")
     hours, remainder = divmod(retry_after, 3600)
     minutes = remainder // 60
@@ -295,10 +376,12 @@ def _raise_rate_limit_error(retry_after: int) -> None:
         human = f"{hours}h {minutes}m"
     else:
         human = f"{minutes}m"
-    raise YotoAPIError(
+    error = YotoAPIError(
         f"Yoto rate limit exceeded. Try again in {human} (around {local_retry}).",
         status_code=429,
     )
+    error.retry_at = int(retry_at.timestamp())
+    raise error
 
 
 def file_sha256(path: Path) -> str:
@@ -388,3 +471,126 @@ def _build_content_body(payload: YotoContentPayload) -> dict:
         metadata["cover"] = {"imageL": payload.cover_image_url}
     body["metadata"] = metadata
     return body
+
+
+def _validate_media_url(url: str, allowed: tuple[str, ...]) -> tuple[str, str]:
+    import ipaddress
+    import socket
+    from urllib.parse import urlsplit
+
+    try:
+        parsed = urlsplit(url)
+        host = (parsed.hostname or "").lower()
+        if (
+            parsed.scheme != "https"
+            or parsed.username
+            or parsed.password
+            or parsed.port not in (None, 443)
+            or not any(
+                host == suffix or host.endswith("." + suffix) for suffix in allowed
+            )
+        ):
+            raise ValueError
+        addresses = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
+        if not addresses or any(
+            not ipaddress.ip_address(a[4][0]).is_global for a in addresses
+        ):
+            raise ValueError
+        return str(httpx.URL(url).copy_with(host=addresses[0][4][0])), host
+    except (ValueError, OSError) as exc:
+        raise UploadError("Untrusted media destination") from exc
+
+
+def _download_image(url: str) -> tuple[str, bytes]:
+    """Fetch bounded artwork without provider credentials and verify its dimensions."""
+    import json
+    import subprocess
+    import tempfile
+
+    destination, host = _validate_media_url(url, ("scdn.co",))
+    try:
+        with httpx.Client(trust_env=False, follow_redirects=False, timeout=30.0) as client, client.stream(
+            "GET", destination, headers={"Host": host}, extensions={"sni_hostname": host}
+        ) as response:
+            if response.status_code != 200:
+                raise UploadError("Artwork download failed")
+            mime = response.headers.get("content-type", "").split(";", 1)[0].lower()
+            if mime not in ("image/jpeg", "image/png", "image/webp"):
+                raise UploadError("Unsupported artwork type")
+            content = bytearray()
+            for chunk in response.iter_bytes():
+                content.extend(chunk)
+                if len(content) > 5 * 1024 * 1024:
+                    raise UploadError("Artwork exceeds size limit")
+        with tempfile.NamedTemporaryFile() as f:
+            f.write(content)
+            f.flush()
+            codec = {"image/jpeg": "mjpeg", "image/png": "png", "image/webp": "webp"}[
+                mime
+            ]
+            demuxer = {
+                "image/jpeg": "mjpeg",
+                "image/png": "png_pipe",
+                "image/webp": "webp_pipe",
+            }[mime]
+            probe = subprocess.run(
+                [
+                    "ffprobe",
+                    "-v",
+                    "error",
+                    "-protocol_whitelist",
+                    "file,pipe",
+                    "-f",
+                    demuxer,
+                    "-select_streams",
+                    "v:0",
+                    "-show_entries",
+                    "stream=codec_name,width,height",
+                    "-of",
+                    "json",
+                    f.name,
+                ],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                timeout=20,
+                check=True,
+            )
+            info = json.loads(probe.stdout)["streams"][0]
+            if info["codec_name"] != codec or not (
+                1 <= info["width"] <= 8192 and 1 <= info["height"] <= 8192
+            ):
+                raise ValueError
+            subprocess.run(
+                [
+                    "ffmpeg",
+                    "-v",
+                    "error",
+                    "-protocol_whitelist",
+                    "file,pipe",
+                    "-f",
+                    demuxer,
+                    "-c:v",
+                    codec,
+                    "-i",
+                    f.name,
+                    "-frames:v",
+                    "1",
+                    "-f",
+                    "null",
+                    "-",
+                ],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=20,
+                check=True,
+            )
+        return mime, bytes(content)
+    except (
+        httpx.HTTPError,
+        OSError,
+        subprocess.SubprocessError,
+        ValueError,
+        KeyError,
+        IndexError,
+    ) as exc:
+        raise UploadError("Invalid artwork") from exc

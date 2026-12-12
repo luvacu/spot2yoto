@@ -1,0 +1,5 @@
+{% extends 'base.html' %}{% block title %}Recovery code{% endblock %}
+{% block content %}<section class="panel narrow"><h1>Save your recovery code</h1>
+<p>This single-use code is shown only once. Store it in a password manager and delete any claim or recovery files from the setup folder.</p>
+<code class="secret">{{ recovery_code }}</code>
+<a class="button" href="/">Continue</a></section>{% endblock %}

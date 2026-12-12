@@ -5,20 +5,24 @@ description = "Sync Spotify playlists to Yoto MYO cards"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
-    "click>=8.1",
+    "apscheduler>=3.11,<4",
+    "authlib>=1.6",
+    "flask>=3.1,<4",
+    "flask-login>=0.6",
+    "flask-wtf>=1.2",
+    "flask-limiter>=3.12",
+    "gunicorn>=23",
     "httpx>=0.27",
-    "rich>=13.0",
     "spotipy>=2.23",
     "pydantic>=2.5",
     "pyyaml>=6.0",
-    "yt-dlp>=2024.0",
+    "requests>=2.32,<3",
+    "yt-dlp[default]>=2026.7.4",
 ]
 
 [dependency-groups]
-dev = ["pytest>=8.0"]
-
-[project.scripts]
-spot2yoto = "spot2yoto.cli:cli"
+dev = ["pytest>=8.0", "ruff>=0.12"]
+build = ["hatchling", "hatch-vcs"]
 
 [build-system]
 requires = ["hatchling", "hatch-vcs"]

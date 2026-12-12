@@ -1,0 +1,5 @@
+{% extends 'base.html' %}{% block title %}Request unsuccessful{% endblock %}
+{% block content %}<section class="panel narrow"><p class="eyebrow">Request {{ status }}</p>
+<h1>{{ message or 'Request unsuccessful' }}</h1>
+{% if run_id %}<a href="/runs/{{ run_id }}">View active run</a>
+{% else %}<p>Refresh the page and check your settings before trying again.</p><a href="/">Return to overview</a>{% endif %}</section>{% endblock %}

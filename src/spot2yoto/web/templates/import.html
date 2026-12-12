@@ -1,0 +1,7 @@
+{% extends 'base.html' %}{% block title %}Import legacy data{% endblock %}
+{% block content %}<section class="panel narrow"><h1>Import legacy data</h1>
+{% if inspection.error %}<p class="notice">{{ inspection.error }}</p>
+{% else %}<p>Stop the old application and back up the original files first.</p>
+<p>{{ inspection.providers|join(', ') or 'No client IDs' }} · {{ inspection.rows }} historical records · {{ inspection.tokens }} credential files</p>
+<p>Historical rows are archived separately. Connect accounts again to verify permissions and ownership. No passwords, tokens or cached audio will be reused.</p>
+<form method="post">{{ csrf() }}<label class="check"><input type="checkbox" required name="confirm" value="yes"> I have a backup of the stopped application</label><button>Import from /legacy</button></form>{% endif %}</section>{% endblock %}

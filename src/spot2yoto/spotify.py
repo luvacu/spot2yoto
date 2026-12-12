@@ -1,159 +1,216 @@
-"""Spotify playlist metadata (spotipy) and audio download (spotdl)."""
+"""Strict Spotify playlist reads. No interactive authentication is performed here."""
 
 from __future__ import annotations
 
 import re
-import subprocess
-from pathlib import Path
+from urllib.parse import urlsplit
 
+import requests
 import spotipy
-from spotipy.oauth2 import SpotifyOAuth
 
-from spot2yoto.exceptions import DownloadError, SpotifyError
+from spot2yoto.exceptions import SpotifyError
 from spot2yoto.models import SpotifyPlaylist, SpotifyTrack
 
-CACHE_PATH = Path("~/.config/spot2yoto/.spotify_cache").expanduser()
+_ID = re.compile(r"^[A-Za-z0-9]{1,64}$")
 
 
-def _extract_playlist_id(url: str) -> str:
-    match = re.search(r"playlist/([a-zA-Z0-9]+)", url)
-    if not match:
-        raise SpotifyError(f"Cannot extract playlist ID from: {url}")
-    return match.group(1)
+def _extract_playlist_id(value: str) -> str:
+    if _ID.fullmatch(value):
+        return value
+    try:
+        url = urlsplit(value)
+        port = url.port
+    except ValueError as exc:
+        raise SpotifyError("Invalid playlist reference") from exc
+    parts = url.path.strip("/").split("/")
+    if (
+        url.scheme != "https"
+        or url.hostname != "open.spotify.com"
+        or url.username
+        or url.password
+        or port not in (None, 443)
+        or len(parts) != 2
+        or parts[0] != "playlist"
+        or not _ID.fullmatch(parts[1])
+    ):
+        raise SpotifyError("Invalid playlist reference")
+    return parts[1]
 
 
-def get_spotify_client(client_id: str, client_secret: str) -> spotipy.Spotify:
-    return spotipy.Spotify(
-        auth_manager=SpotifyOAuth(
-            client_id=client_id,
-            client_secret=client_secret,
-            redirect_uri="http://127.0.0.1:8888/callback",
-            scope="playlist-read-private playlist-read-collaborative",
-            cache_path=str(CACHE_PATH),
-            open_browser=False,
-        ),
-        retries=0,
-        status_retries=0,
-    )
+class _NoRedirectSession(requests.Session):
+    def request(self, method, url, **kwargs):
+        kwargs["allow_redirects"] = False
+        return super().request(method, url, **kwargs)
+
+
+class _CredentialSpotify(spotipy.Spotify):
+    def __init__(self, access_token):
+        self._credential = access_token
+        super().__init__(
+            auth=access_token(False),
+            requests_session=_NoRedirectSession(),
+            retries=0,
+            status_retries=0,
+            requests_timeout=30,
+        )
+
+    def _internal_call(self, method, url, payload, params):
+        self._auth = self._credential(False)
+        try:
+            return super()._internal_call(method, url, payload, params)
+        except spotipy.SpotifyException as exc:
+            if exc.http_status != 401 or method.upper() != "GET":
+                raise
+            self._auth = self._credential(True)
+            return super()._internal_call(method, url, payload, params)
+
+
+def get_spotify_client(access_token) -> spotipy.Spotify:
+    """Construct an authenticated client without interactive authentication."""
+    return _CredentialSpotify(access_token)
 
 
 def _extract_track(entry: dict) -> dict | None:
-    """Extract track data from a playlist item, handling both API formats."""
-    # New format: track data under "item" key
-    t = entry.get("item")
-    if t and t.get("id"):
-        return t
-    # Old format: track data under "track" key
-    t = entry.get("track")
-    if t and t.get("id"):
-        return t
-    return None
+    if not isinstance(entry, dict):
+        return None
+    track = entry.get("item") if "item" in entry else entry.get("track")
+    return track if isinstance(track, dict) else None
 
 
-def fetch_playlist(sp: spotipy.Spotify, playlist_url: str) -> SpotifyPlaylist:
-    playlist_id = _extract_playlist_id(playlist_url)
+def _read_playlist(sp: spotipy.Spotify, playlist_id: str) -> SpotifyPlaylist:
     data = sp.playlist(playlist_id)
-    if not data:
-        raise SpotifyError(f"Playlist not found: {playlist_id}")
-
+    if (
+        not isinstance(data, dict)
+        or not isinstance(data.get("name"), str)
+        or not 0 < len(data["name"]) <= 500
+        or not isinstance(data.get("snapshot_id"), str)
+        or not 0 < len(data["snapshot_id"]) <= 500
+    ):
+        raise SpotifyError("Incomplete playlist metadata")
+    page = data.get("tracks") if "tracks" in data else data.get("items")
+    if not isinstance(page, dict):
+        raise SpotifyError("Incomplete playlist items")
     tracks: list[SpotifyTrack] = []
-    # API may return tracks under "tracks" or "items" key
-    results = data.get("tracks") or data.get("items")
-    if not results:
-        raise SpotifyError(f"No track data in playlist response for {playlist_id}")
+    seen_pages: set[str] = set()
     position = 0
+    expected_total = page.get("total")
+    if (
+        not isinstance(expected_total, int)
+        or isinstance(expected_total, bool)
+        or not 0 <= expected_total <= 10000
+    ):
+        raise SpotifyError("Invalid playlist size")
     while True:
-        for entry in results["items"]:
+        items = page.get("items")
+        if not isinstance(items, list):
+            raise SpotifyError("Incomplete playlist page")
+        if (
+            page.get("offset", position) != position
+            or page.get("total", expected_total) != expected_total
+        ):
+            raise SpotifyError("Inconsistent playlist pagination")
+        for entry in items:
             t = _extract_track(entry)
-            if not t:
-                position += 1
-                continue
-            artists = ", ".join(a["name"] for a in t.get("artists", []))
-            album_images = t.get("album", {}).get("images", [])
-            album_image_url = album_images[0]["url"] if album_images else ""
+            if (
+                not t
+                or t.get("is_local")
+                or t.get("type", "track") != "track"
+                or not isinstance(t.get("id"), str)
+                or not _ID.fullmatch(t["id"])
+                or not isinstance(t.get("name"), str)
+                or not 0 < len(t["name"]) <= 500
+                or not isinstance(t.get("duration_ms"), int)
+                or not 0 < t["duration_ms"] <= 24 * 3600 * 1000
+            ):
+                raise SpotifyError("Unsupported or incomplete playlist item")
+            artists = t.get("artists")
+            if (
+                not isinstance(artists, list)
+                or not artists
+                or any(
+                    not isinstance(a, dict)
+                    or not isinstance(a.get("name"), str)
+                    or not 0 < len(a["name"]) <= 500
+                    for a in artists
+                )
+            ):
+                raise SpotifyError("Incomplete track artist")
+            images = (t.get("album") or {}).get("images") or []
             tracks.append(
                 SpotifyTrack(
                     track_id=t["id"],
                     name=t["name"],
-                    artist=artists,
-                    duration_ms=t.get("duration_ms", 0),
-                    spotify_url=t["external_urls"].get("spotify", ""),
+                    artist=", ".join(a["name"] for a in artists),
+                    duration_ms=t["duration_ms"],
+                    spotify_url=(t.get("external_urls") or {}).get("spotify", ""),
                     position=position,
-                    album_image_url=album_image_url,
+                    album_image_url=images[0].get("url", "") if images else "",
                 )
             )
             position += 1
-        if results.get("next"):
-            results = sp.next(results)
-        else:
+        next_url = page.get("next")
+        if not next_url:
             break
-
-    # Get the largest cover image URL
-    images = data.get("images", [])
-    cover_url = images[0]["url"] if images else ""
-
+        parsed = urlsplit(next_url)
+        if (
+            parsed.scheme != "https"
+            or parsed.hostname != "api.spotify.com"
+            or parsed.port not in (None, 443)
+            or parsed.username
+            or parsed.password
+            or parsed.path
+            not in (
+                f"/v1/playlists/{playlist_id}/tracks",
+                f"/v1/playlists/{playlist_id}/items",
+            )
+            or next_url in seen_pages
+            or not items
+        ):
+            raise SpotifyError("Invalid playlist continuation")
+        seen_pages.add(next_url)
+        page = sp.next(page)
+        if not isinstance(page, dict):
+            raise SpotifyError("Missing playlist page")
+    if expected_total is not None and (
+        not isinstance(expected_total, int) or position != expected_total
+    ):
+        raise SpotifyError("Incomplete playlist items")
+    check = sp.playlist(playlist_id, fields="snapshot_id")
+    if not isinstance(check, dict) or check.get("snapshot_id") != data["snapshot_id"]:
+        raise SpotifyError("Playlist changed during read")
+    images = data.get("images") or []
     return SpotifyPlaylist(
         playlist_id=playlist_id,
         name=data["name"],
         snapshot_id=data["snapshot_id"],
         tracks=tracks,
-        cover_image_url=cover_url,
+        cover_image_url=images[0].get("url", "") if images else "",
     )
 
 
-def download_track(
-    track_name: str,
-    artist: str,
-    output_dir: Path,
-    audio_format: str = "mp3",
-    track_id: str | None = None,
-) -> Path:
-    """Download a track via yt-dlp by searching YouTube Music.
+def fetch_playlist(sp: spotipy.Spotify, playlist_url: str) -> SpotifyPlaylist:
+    playlist_id = _extract_playlist_id(playlist_url)
+    for attempt in range(2):
+        try:
+            return _read_playlist(sp, playlist_id)
+        except SpotifyError as exc:
+            if attempt == 0 and str(exc) in (
+                "Playlist changed during read",
+                "Inconsistent playlist pagination",
+            ):
+                continue
+            raise
+        except spotipy.SpotifyException as exc:
+            error = SpotifyError("Playlist read failed")
+            error.status_code = exc.http_status
+            try:
+                seconds = int((exc.headers or {}).get("Retry-After", 60))
+            except (TypeError, ValueError):
+                seconds = 60
+            import time
 
-    When *track_id* is provided the file is saved as ``{track_id}.{format}``
-    and a cache check is performed first — if the file already exists the
-    download is skipped entirely.
-    """
-    output_dir.mkdir(parents=True, exist_ok=True)
-
-    # Cache hit — file already downloaded in a previous run
-    if track_id:
-        cached = output_dir / f"{track_id}.{audio_format}"
-        if cached.exists():
-            return cached
-
-    search_query = f"ytsearch1:{artist} - {track_name}"
-    if track_id:
-        output_template = str(output_dir / f"{track_id}.%(ext)s")
-    else:
-        output_template = str(output_dir / "%(title)s.%(ext)s")
-
-    result = subprocess.run(
-        [
-            "yt-dlp",
-            search_query,
-            "-x",
-            "--audio-format", audio_format,
-            "-o", output_template,
-            "--no-playlist",
-            "--quiet",
-            "--remote-components", "ejs:github",
-        ],
-        capture_output=True,
-        text=True,
-        timeout=300,
-    )
-    if result.returncode != 0:
-        raise DownloadError(
-            f"yt-dlp failed for '{artist} - {track_name}': {result.stderr or result.stdout}"
-        )
-
-    if track_id:
-        expected = output_dir / f"{track_id}.{audio_format}"
-        if expected.exists():
-            return expected
-
-    files = sorted(output_dir.glob(f"*.{audio_format}"), key=lambda p: p.stat().st_mtime)
-    if not files:
-        raise DownloadError(f"No {audio_format} file found after yt-dlp download")
-    return files[-1]
+            error.retry_at = int(time.time()) + max(1, seconds)
+            raise error from exc
+        except Exception as exc:
+            raise SpotifyError("Playlist read failed") from exc
+    raise SpotifyError("Playlist read failed")

@@ -1,112 +1,146 @@
-"""Tests for Spotify module (extract helpers and download)."""
+"""Offline playlist and download validation tests."""
 
-from __future__ import annotations
-
-import subprocess
-from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
 
 import pytest
 
+from spot2yoto import download
 from spot2yoto.exceptions import DownloadError, SpotifyError
-from spot2yoto.spotify import _extract_playlist_id, _extract_track, download_track
+from spot2yoto.spotify import _extract_playlist_id, fetch_playlist
 
 
-class TestExtractPlaylistId:
-    def test_standard_url(self):
-        url = "https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M"
-        assert _extract_playlist_id(url) == "37i9dQZF1DXcBWIGoYBM5M"
-
-    def test_url_with_query_params(self):
-        url = "https://open.spotify.com/playlist/abc123?si=xyz"
-        assert _extract_playlist_id(url) == "abc123"
-
-    def test_invalid_url(self):
-        with pytest.raises(SpotifyError, match="Cannot extract"):
-            _extract_playlist_id("https://example.com/notaplaylist")
-
-    def test_partial_url(self):
-        # Just the path portion
-        assert _extract_playlist_id("playlist/ABC123def") == "ABC123def"
+@pytest.mark.parametrize(
+    "value",
+    [
+        "http://open.spotify.com/playlist/A",
+        "https://open.spotify.com.evil/playlist/A",
+        "https://user@open.spotify.com/playlist/A",
+        "https://open.spotify.com:444/playlist/A",
+        "playlist/A",
+    ],
+)
+def test_rejects_untrusted_playlist_references(value):
+    with pytest.raises(SpotifyError):
+        _extract_playlist_id(value)
 
 
-class TestExtractTrack:
-    def test_item_format(self):
-        entry = {"item": {"id": "t1", "name": "Track 1"}}
-        result = _extract_track(entry)
-        assert result["id"] == "t1"
-
-    def test_track_format(self):
-        entry = {"track": {"id": "t2", "name": "Track 2"}}
-        result = _extract_track(entry)
-        assert result["id"] == "t2"
-
-    def test_item_takes_precedence(self):
-        entry = {
-            "item": {"id": "item-id", "name": "Item"},
-            "track": {"id": "track-id", "name": "Track"},
-        }
-        result = _extract_track(entry)
-        assert result["id"] == "item-id"
-
-    def test_no_id_returns_none(self):
-        entry = {"track": {"id": None, "name": "No ID"}}
-        assert _extract_track(entry) is None
-
-    def test_empty_entry(self):
-        assert _extract_track({}) is None
-
-    def test_missing_id_key(self):
-        entry = {"track": {"name": "No ID field"}}
-        assert _extract_track(entry) is None
+def test_playlist_supports_old_and_new_item_shapes():
+    item = {
+        "id": "A",
+        "type": "track",
+        "name": "Song",
+        "duration_ms": 1000,
+        "artists": [{"name": "Artist"}],
+    }
+    data = {
+        "name": "List",
+        "snapshot_id": "s",
+        "tracks": {
+            "total": 2,
+            "offset": 0,
+            "items": [{"track": item}, {"item": {**item, "id": "B"}}],
+        },
+    }
+    sp = SimpleNamespace(playlist=lambda *a, **k: {"snapshot_id": "s"} if k else data)
+    assert [t.track_id for t in fetch_playlist(sp, "A").tracks] == ["A", "B"]
 
 
-class TestDownloadTrack:
-    def test_cache_hit(self, tmp_path: Path):
-        cached = tmp_path / "t1.mp3"
-        cached.write_bytes(b"cached audio")
-        result = download_track("Song", "Artist", tmp_path, "mp3", track_id="t1")
-        assert result == cached
+def test_incomplete_pagination_blocks():
+    data = {"name": "List", "snapshot_id": "s", "tracks": {"total": 1, "items": []}}
+    with pytest.raises(SpotifyError):
+        fetch_playlist(SimpleNamespace(playlist=lambda *a, **k: data), "A")
 
-    def test_successful_download(self, tmp_path: Path):
-        out_file = tmp_path / "t2.mp3"
 
-        def fake_run(cmd, **kwargs):
-            out_file.write_bytes(b"downloaded audio")
-            return subprocess.CompletedProcess(cmd, 0, "", "")
+def test_unverified_cache_is_not_a_hit(tmp_path, monkeypatch):
+    (tmp_path / "A.mp3").write_bytes(b"not audio")
+    monkeypatch.setattr(
+        download, "_run", lambda *a: (_ for _ in ()).throw(DownloadError("attempted"))
+    )
+    with pytest.raises(DownloadError, match="attempted"):
+        download.download_track("Song", "Artist", tmp_path, track_id="A", max_bytes=1)
 
-        with patch("spot2yoto.spotify.subprocess.run", side_effect=fake_run):
-            result = download_track("Song", "Artist", tmp_path, "mp3", track_id="t2")
-        assert result == out_file
 
-    def test_download_failure(self, tmp_path: Path):
-        def fake_run(cmd, **kwargs):
-            return subprocess.CompletedProcess(cmd, 1, "", "error message")
+def test_only_expected_staged_output_can_be_promoted(tmp_path, monkeypatch):
+    def run(args, timeout, stop_requested=None):
+        if args[0] == "yt-dlp":
+            (tmp_path / "unrelated.mp3").write_bytes(b"not valid")
+        return SimpleNamespace(stdout=b"{}")
 
-        with patch("spot2yoto.spotify.subprocess.run", side_effect=fake_run):
-            with pytest.raises(DownloadError, match="yt-dlp failed"):
-                download_track("Song", "Artist", tmp_path, "mp3", track_id="t3")
+    monkeypatch.setattr(download, "_run", run)
+    with pytest.raises(DownloadError):
+        download.download_track("Song", "Artist", tmp_path, track_id="A", max_bytes=1)
+    assert not (tmp_path / "A.mp3").exists()
 
-    def test_no_track_id_uses_title_template(self, tmp_path: Path):
-        out_file = tmp_path / "My Song.mp3"
 
-        def fake_run(cmd, **kwargs):
-            out_file.write_bytes(b"audio")
-            return subprocess.CompletedProcess(cmd, 0, "", "")
+def test_real_audio_is_validated_and_cache_corruption_is_rejected(
+    tmp_path, monkeypatch
+):
+    import subprocess
 
-        with patch("spot2yoto.spotify.subprocess.run", side_effect=fake_run):
-            result = download_track("My Song", "Artist", tmp_path, "mp3")
-        assert result == out_file
+    fixture = tmp_path / "fixture.wav"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=1",
+            str(fixture),
+        ],
+        check=True,
+    )
+    original_run = download._run
+    calls = []
 
-    def test_search_query_format(self, tmp_path: Path):
-        captured_cmd = []
+    def run(args, timeout, stop_requested=None):
+        if args[0] == "yt-dlp":
+            calls.append(args)
+            dest = args[args.index("-o") + 1].replace("%(ext)s", "mp3")
+            subprocess.run(
+                ["ffmpeg", "-v", "error", "-i", str(fixture), dest], check=True
+            )
+            return SimpleNamespace(stdout=b"")
+        return original_run(args, timeout)
 
-        def fake_run(cmd, **kwargs):
-            captured_cmd.extend(cmd)
-            (tmp_path / "t4.mp3").write_bytes(b"audio")
-            return subprocess.CompletedProcess(cmd, 0, "", "")
+    monkeypatch.setattr(download, "_run", run)
+    cache = tmp_path / "cache"
+    result = download.download_track(
+        "Song", "Artist", cache, track_id="A", duration_ms=1000, max_bytes=1024 * 1024
+    )
+    assert result.exists() and len(calls) == 1
+    assert (
+        download.download_track(
+            "Song",
+            "Artist",
+            cache,
+            track_id="A",
+            duration_ms=1000,
+            max_bytes=1024 * 1024,
+        )
+        == result
+    )
+    assert len(calls) == 1
+    result.write_bytes(b"corrupt")
+    download.download_track(
+        "Song", "Artist", cache, track_id="A", duration_ms=1000, max_bytes=1024 * 1024
+    )
+    assert len(calls) == 2
 
-        with patch("spot2yoto.spotify.subprocess.run", side_effect=fake_run):
-            download_track("Song Title", "Band Name", tmp_path, "mp3", track_id="t4")
 
-        assert "ytsearch1:Band Name - Song Title" in captured_cmd
+def test_spotify_session_rejects_redirects(monkeypatch):
+    import requests
+
+    from spot2yoto.spotify import _NoRedirectSession
+
+    seen = {}
+
+    def request(self, method, url, **kwargs):
+        seen.update(kwargs)
+
+    monkeypatch.setattr(requests.Session, "request", request)
+    _NoRedirectSession().request(
+        "GET", "https://api.spotify.com/v1/test", allow_redirects=True
+    )
+    assert seen["allow_redirects"] is False

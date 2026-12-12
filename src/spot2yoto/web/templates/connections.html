@@ -1,0 +1,35 @@
+{% extends 'base.html' %}{% from 'macros.html' import badge %}
+{% block title %}Connections{% endblock %}{% block content %}
+<h1>Connections</h1>
+<p>Register the exact callback with each provider, save the public client ID, then sign in and approve access on the provider’s website.</p>
+<div class="grid">
+{% for provider in ['spotify','yoto'] %}
+{% set saved = provider_settings.get(provider) %}
+{% set accounts = connections|selectattr('provider','equalto',provider)|list %}
+<section class="panel"><h2>{{ provider|capitalize }}</h2>
+<p>Callback URL</p><code>{{ callbacks[provider] }}</code>
+<details {% if not saved %}open{% endif %}><summary>Application settings</summary>
+<form action="/connections/settings" method="post">{{ csrf() }}<input type="hidden" name="provider" value="{{ provider }}">
+<label>Client ID<input name="client_id" required maxlength="256" pattern="[A-Za-z0-9_\-]+" value="{{ saved.client_id if saved else '' }}"></label>
+{% if saved %}<label class="check"><input type="checkbox" name="confirm" required value="yes"> I understand that changing the ID requires reconnecting accounts.</label>{% endif %}
+<button class="secondary">Save {{ provider|capitalize }} ID</button></form></details>
+{% for account in accounts %}
+<div class="row"><strong>{{ account.label }}</strong>{{ badge(account.status) }}</div>
+<form action="/connections/{{ provider }}/start" method="post" data-oauth>{{ csrf() }}
+<input type="hidden" name="label" value="{{ account.label }}">
+<input type="hidden" name="connection_id" value="{{ account.id }}">
+<button class="secondary">Reconnect {{ account.label }}</button></form>
+<details><summary>Disconnect {{ account.label }}</summary>
+<p>This removes saved authorization and stops future syncs for this connection. Existing cards stay on Yoto. <a href="/settings/security">Confirm your password</a> first.</p>
+<form action="/connections/{{ account.id }}/disconnect" method="post">{{ csrf() }}
+<label>Type {{ account.label }} to confirm<input name="confirm" required autocomplete="off"></label>
+<button class="danger">Disconnect</button></form></details>
+{% endfor %}
+{% if saved and (provider=='yoto' or not accounts) %}
+<form action="/connections/{{ provider }}/start" method="post" data-oauth>{{ csrf() }}
+<label>Account label<input name="label" required maxlength="80" placeholder="e.g. Family {{ provider|capitalize }}"></label>
+<button>Connect {{ provider|capitalize }}</button></form>
+{% elif accounts and provider=='spotify' %}<p>Disconnect this account before connecting another Spotify account.</p>{% endif %}
+</section>
+{% endfor %}</div><p>Connecting again creates a fresh sync history for that account. Preview before resuming the schedule.</p>
+{% endblock %}

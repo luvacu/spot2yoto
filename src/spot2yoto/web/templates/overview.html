@@ -1,0 +1,28 @@
+{% extends 'base.html' %}{% from 'macros.html' import actions,badge,history with context %}
+{% block title %}Overview{% endblock %}{% block content %}
+{% set connected = connections|selectattr('status','equalto','connected')|map(attribute='provider')|list %}
+{% set ready = 'spotify' in connected and 'yoto' in connected %}
+<div class="heading"><div><p class="eyebrow">Spotify → Yoto MYO</p><h1>Overview</h1></div>
+{% if ready %}{{ actions() }}{% else %}<a class="button" href="/connections">Connect accounts</a>{% endif %}</div>
+{% if not ready %}
+<section class="welcome"><div><h2>Bring your playlists to your cards</h2>
+<p>Connect Spotify and Yoto. Paste Spotify playlist links in a Make Your Own card’s description in Yoto, then run a preview here.</p>
+<div class="actions">{% for provider in ['spotify','yoto'] %}{{ badge(provider ~ ('_connected' if provider in connected else '_pending')) }}{% endfor %}</div></div>
+<div class="stack" aria-hidden="true"><div>♫</div></div></section>
+{% endif %}
+{% for c in connections if c.status!='connected' %}<p class="notice error">{{ c.label }} needs attention. <a href="/connections">Reconnect {{ c.provider|capitalize }}</a></p>{% endfor %}
+<div class="metrics">
+<section><h3>Worker</h3><span data-heartbeat="{{ worker.heartbeat or 0 }}">{{ 'Online' if worker.heartbeat and now and now-worker.heartbeat < 90 else 'Waiting for heartbeat' }}</span></section>
+<section><h3>Last success</h3>{{ last_success|stamp }}</section>
+<section><h3>Next sync</h3><a href="/schedule">{{ schedule.next_due|stamp if schedule.enabled else 'Paused' }}</a></section>
+</div>
+{% if runs and runs[0].status in ('running','queued') %}<p class="notice" data-active="/runs/{{ runs[0].id }}/events" role="status"><a href="/runs/{{ runs[0].id }}">{{ runs[0].mode|capitalize }} {{ runs[0].status }} · View progress</a></p>{% endif %}
+<div class="grid">
+<section class="panel"><div class="heading"><h2>Linked cards</h2><span class="count">{{ cards|length }}</span></div>
+{% for card in cards %}
+<a class="row" href="{{ url_for('card_detail', connection=card.connection_id, card=card.card_id) }}"><span class="mini" aria-hidden="true">♫</span><div class="grow"><strong>{{ card.title or 'Untitled card' }}</strong><small>{% set count = card.playlist_ids|json_decode|length %}{{ count }} playlist{{ 's' if count != 1 else '' }} · {{ connections|selectattr('id','equalto',card.connection_id)|map(attribute='label')|first|default('Disconnected') }}</small></div>›</a>
+{% else %}<p class="empty">No links recorded. A preview checks MYO descriptions without changing your cards.</p>{% endfor %}
+{% if unlinked_cards %}<h3>Unlinked cards</h3><p>These cards no longer have playlist links. Their existing content stays on Yoto.</p>
+{% for card in unlinked_cards %}<a class="row" href="{{ url_for('card_detail', connection=card.connection_id, card=card.card_id) }}"><div class="grow"><strong>{{ card.title or 'Untitled card' }}</strong><small>Unlinked</small></div>›</a>{% endfor %}{% endif %}</section>
+<section class="panel"><div class="heading"><h2>Recent runs</h2><a href="/runs">View all</a></div>{{ history(runs[:5]) }}</section>
+</div>{% endblock %}

@@ -198,11 +198,23 @@ def test_image_validation_decodes_bounded_png(tmp_path, monkeypatch):
         yield Response()
 
     class Client:
-        def __init__(self, **kwargs): pass
-        def __enter__(self): return self
-        def __exit__(self, *args): pass
-        def stream(self, *args, **kwargs): return stream()
-    monkeypatch.setattr(yoto_client, "_validate_media_url", lambda *args: ("https://93.184.216.34/image/a", "i.scdn.co"))
+        def __init__(self, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def stream(self, *args, **kwargs):
+            return stream()
+
+    monkeypatch.setattr(
+        yoto_client,
+        "_validate_media_url",
+        lambda *args: ("https://93.184.216.34/image/a", "i.scdn.co"),
+    )
     monkeypatch.setattr(yoto_client.httpx, "Client", Client)
     mime, data = yoto_client._download_image("https://i.scdn.co/image/a")
     assert mime == "image/png" and data == image.read_bytes()
@@ -214,15 +226,29 @@ def test_upload_pins_public_ip_and_preserves_tls_hostname(tmp_path, monkeypatch)
     from spot2yoto import yoto_client
 
     seen = {}
-    monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **k: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))])
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda *a, **k: [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))
+        ],
+    )
+
     class Client:
-        def __init__(self, **kwargs): seen["client"] = kwargs
-        def __enter__(self): return self
-        def __exit__(self, *args): pass
+        def __init__(self, **kwargs):
+            seen["client"] = kwargs
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
         def put(self, url, **kwargs):
             seen["url"] = url
             seen.update(kwargs)
             return type("Response", (), {"status_code": 200})()
+
     client = YotoClient(lambda force: "token")
     monkeypatch.setattr(yoto_client.httpx, "Client", Client)
     path = tmp_path / "audio.mp3"

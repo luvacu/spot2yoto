@@ -340,8 +340,12 @@ def test_restore_rejects_unavailable_media():
     assert result.error_code == "restore_unavailable"
 
 
-@pytest.mark.parametrize(("response_id", "outcome"), [("card", "updated"), ("other", "uncertain")])
-def test_publish_occurs_only_after_journal_and_complete_staging(monkeypatch, tmp_path, response_id, outcome):
+@pytest.mark.parametrize(
+    ("response_id", "outcome"), [("card", "updated"), ("other", "uncertain")]
+)
+def test_publish_occurs_only_after_journal_and_complete_staging(
+    monkeypatch, tmp_path, response_id, outcome
+):
     from spot2yoto import sync
     from spot2yoto.contracts import RunRequest
     from spot2yoto.models import YotoCard
@@ -429,7 +433,11 @@ def test_publish_occurs_only_after_journal_and_complete_staging(monkeypatch, tmp
         settings,
     )
     assert result[0].outcome == outcome
-    assert events == (["stage", "journal", "publish", "confirm"] if outcome == "updated" else ["stage", "journal", "publish"])
+    assert events == (
+        ["stage", "journal", "publish", "confirm"]
+        if outcome == "updated"
+        else ["stage", "journal", "publish"]
+    )
 
 
 def test_spotify_cooldown_prevents_requests(monkeypatch, tmp_path):

@@ -260,34 +260,7 @@ def _restore(db, request, account_id, card, yoto, stop_requested):
             error_code="interrupted",
             diff=diff,
         )
-    try:
-        response = yoto.update_content_body(card.card_id, intended)
-        if (
-            not isinstance(response, dict)
-            or response.get("cardId", response.get("card", {}).get("cardId"))
-            != card.card_id
-        ):
-            raise ValueError("publication response mismatch")
-        if (
-            remote_fingerprint(yoto.get_content(card.card_id))
-            != backup["intended_hash"]
-        ):
-            raise ValueError
-        db.confirm_write(write)
-    except sqlite3.Error:
-        raise
-    except YotoAPIError as exc:
-        if exc.status_code == 429:
-            db.set_cooldown("yoto", getattr(exc, "retry_at", int(time.time()) + 60))
-        return CardResult(
-            account_id,
-            card.card_id,
-            card.title,
-            "uncertain",
-            error_code="write_uncertain",
-            diff=diff,
-        )
-    except Exception:  # noqa: BLE001 - fail closed across provider boundaries
+    if not _publish(db, yoto, card.card_id, intended, backup["intended_hash"], write):
         return CardResult(
             account_id,
             card.card_id,
@@ -299,24 +272,40 @@ def _restore(db, request, account_id, card, yoto, stop_requested):
     return CardResult(account_id, card.card_id, card.title, "restored", diff=diff)
 
 
+def _publish(db, yoto, card_id, intended, intended_hash, write_id):
+    """Publish exactly once, then confirm only a matching response and readback."""
+    try:
+        response = yoto.update_content_body(card_id, intended)
+        if (
+            not isinstance(response, dict)
+            or response.get("cardId", response.get("card", {}).get("cardId")) != card_id
+        ):
+            raise ValueError("publication response mismatch")
+        if remote_fingerprint(yoto.get_content(card_id)) != intended_hash:
+            raise ValueError("readback mismatch")
+        db.confirm_write(write_id)
+        return True
+    except sqlite3.Error:
+        raise
+    except YotoAPIError as exc:
+        if exc.status_code == 429:
+            db.set_cooldown("yoto", getattr(exc, "retry_at", int(time.time()) + 60))
+        return False
+    except Exception:  # noqa: BLE001 - any ambiguous response leaves the journal unresolved
+        return False
+
 
 def _stage_artwork(db, account_id, yoto, playlists, tracks, stop_requested):
-    cover_source = next(
-        (p.cover_image_url for p in playlists if p.cover_image_url), ""
-    )
+    cover_source = next((p.cover_image_url for p in playlists if p.cover_image_url), "")
     cover = ""
     icons = {}
     if cover_source:
-        cover = db.get_artwork(
-            account_id, "cover", stable_url(cover_source)
-        )
+        cover = db.get_artwork(account_id, "cover", stable_url(cover_source))
         if not cover:
             cover = yoto.upload_cover_image(cover_source)
             if not cover:
                 raise ValueError("missing cover")
-            db.stage_artwork(
-                account_id, "cover", stable_url(cover_source), cover
-            )
+            db.stage_artwork(account_id, "cover", stable_url(cover_source), cover)
     for track in tracks:
         if stop_requested():
             raise InterruptedError
@@ -376,9 +365,7 @@ def _stage_tracks(db, account_id, yoto, settings, tracks, icons, stop_requested)
             not re.fullmatch(
                 r"[a-fA-F0-9]{64}", str(media.get("transcoded_sha256", ""))
             )
-            or not re.fullmatch(
-                r"[a-fA-F0-9]{64}", str(media.get("file_sha256", ""))
-            )
+            or not re.fullmatch(r"[a-fA-F0-9]{64}", str(media.get("file_sha256", "")))
             or not re.fullmatch(
                 r"[A-Za-z0-9_-]{1,128}", str(media.get("upload_id", ""))
             )
@@ -417,6 +404,7 @@ def _stage_tracks(db, account_id, yoto, settings, tracks, icons, stop_requested)
             }
         )
     return chapters, rows
+
 
 def sync_account(db, request, reporter, stop_requested, account_id, sp, yoto, settings):
     results = []
@@ -611,7 +599,9 @@ def sync_account(db, request, reporter, stop_requested, account_id, sp, yoto, se
                 results.append(result("blocked", "interrupted", diff=diff))
                 continue
             try:
-                cover, icons = _stage_artwork(db, account_id, yoto, playlists, tracks, stop_requested)
+                cover, icons = _stage_artwork(
+                    db, account_id, yoto, playlists, tracks, stop_requested
+                )
             except InterruptedError:
                 results.append(result("blocked", "interrupted", diff=diff))
                 continue
@@ -629,7 +619,9 @@ def sync_account(db, request, reporter, stop_requested, account_id, sp, yoto, se
                     stage="staging",
                     total=len(tracks),
                 )
-            chapters, rows = _stage_tracks(db, account_id, yoto, settings, tracks, icons, stop_requested)
+            chapters, rows = _stage_tracks(
+                db, account_id, yoto, settings, tracks, icons, stop_requested
+            )
             payload = YotoContentPayload(
                 card_id=card.card_id,
                 title=playlists[0].name,
@@ -706,27 +698,7 @@ def sync_account(db, request, reporter, stop_requested, account_id, sp, yoto, se
                     card.card_id,
                     stage="publishing",
                 )
-            try:
-                response = yoto.update_content_body(card.card_id, intended)
-                if (
-                    not isinstance(response, dict)
-                    or response.get("cardId", response.get("card", {}).get("cardId"))
-                    != card.card_id
-                ):
-                    raise ValueError("publication response mismatch")
-                if remote_fingerprint(yoto.get_content(card.card_id)) != intended_hash:
-                    raise ValueError("readback mismatch")
-                db.confirm_write(write_id)
-            except sqlite3.Error:
-                raise
-            except YotoAPIError as exc:
-                if exc.status_code == 429:
-                    db.set_cooldown(
-                        "yoto", getattr(exc, "retry_at", int(time.time()) + 60)
-                    )
-                results.append(result("uncertain", "write_uncertain", diff=diff))
-                continue
-            except Exception:  # noqa: BLE001 - fail closed across provider boundaries
+            if not _publish(db, yoto, card.card_id, intended, intended_hash, write_id):
                 results.append(result("uncertain", "write_uncertain", diff=diff))
                 continue
             results.append(result("updated", counts={"tracks": len(tracks)}, diff=diff))

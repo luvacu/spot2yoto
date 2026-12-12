@@ -222,12 +222,23 @@ class YotoClient:
         )
 
     def upload_file(self, upload_url: str, file_path: Path) -> None:
-        destination, host = _validate_media_url(upload_url, ("storage.googleapis.com", "amazonaws.com"))
-        with open(file_path, "rb") as f, httpx.Client(trust_env=False, follow_redirects=False, timeout=120.0) as client:
+        destination, host = _validate_media_url(
+            upload_url, ("storage.googleapis.com", "amazonaws.com")
+        )
+        with (
+            open(file_path, "rb") as f,
+            httpx.Client(
+                trust_env=False, follow_redirects=False, timeout=120.0
+            ) as client,
+        ):
             resp = client.put(
-                destination, content=f,
-                headers={"Host": host, "Content-Type": _audio_content_type(file_path),
-                         "Content-Length": str(file_path.stat().st_size)},
+                destination,
+                content=f,
+                headers={
+                    "Host": host,
+                    "Content-Type": _audio_content_type(file_path),
+                    "Content-Length": str(file_path.stat().st_size),
+                },
                 extensions={"sni_hostname": host},
             )
         if resp.status_code not in (200, 201):
@@ -509,9 +520,17 @@ def _download_image(url: str) -> tuple[str, bytes]:
 
     destination, host = _validate_media_url(url, ("scdn.co",))
     try:
-        with httpx.Client(trust_env=False, follow_redirects=False, timeout=30.0) as client, client.stream(
-            "GET", destination, headers={"Host": host}, extensions={"sni_hostname": host}
-        ) as response:
+        with (
+            httpx.Client(
+                trust_env=False, follow_redirects=False, timeout=30.0
+            ) as client,
+            client.stream(
+                "GET",
+                destination,
+                headers={"Host": host},
+                extensions={"sni_hostname": host},
+            ) as response,
+        ):
             if response.status_code != 200:
                 raise UploadError("Artwork download failed")
             mime = response.headers.get("content-type", "").split(";", 1)[0].lower()

@@ -1,6 +1,41 @@
 # Spot2Yoto production implementation plan
 
-**Status — draft for review.** Baseline `a2697fe`. This document describes proposed changes. Implementation, live tests, image builds and Docker Hub publication are separate milestones. Record evidence against the release checklist as work proceeds. An unchecked item means unverified.
+**Status.** Implementation is in progress. The dated handoff below records current evidence. The historical plan is retained for reference and unchecked work remains unverified.
+
+
+## Status and resumption handoff — 2026-12-12
+
+This section records work in progress. Sections 1–12 below are the historical approved implementation plan and include proposals, not evidence that every acceptance criterion has passed. Use this handoff and [release notes](docs/release.md) for current evidence. The checkout is on `feature/web-dashboard-scheduled-sync`. The original baseline is `a2697fe`, the plan commit is `12f7b4b`, core implementation commit is `0fade79`, and integration commit is `13bb536`. Further implementation edits remain in the shared working tree and are not yet committed. Inspect `git status` and the actual diff before resuming. Do not discard other contributors' work.
+
+- [x] Browser-only architecture implemented in the working tree. `service.py` orchestrates accounts, `worker.py` owns scheduling and dispatch, and `web/` provides setup, connections, preview, runs, reviews and schedule. The old CLI and wrapper are retired.
+- [x] Storage, locks, recovery journal, migration and legacy import implemented in `state.py`, `migrations.py`, `legacy.py`, `locks.py` and `reporting.py`. Imports archive supported old rows and public client IDs, while provider credentials require reconnection. Account-scoped state, event limits and reviewed writes have offline tests.
+- [x] Provider, media, sync, manifest and recovery modules are present. Offline fake-provider tests include the two-account journey, incomplete source, scheduled catch-up, lost write response and credential expiry. This does not certify external provider behavior or audio matching.
+- [x] Compose, Dockerfile, CI, manual release workflow, security and operator documentation are prepared. The checked-in image name `spot2yoto:local` is a development marker. [README](README.md), [operations](docs/operations.md), [security](SECURITY.md) and [release handoff](docs/release.md) describe current behavior and limitations.
+- [ ] Finish integrated review, run the complete latest test, lint, formatting, browser and image checks, resolve any failures, then commit and push the branch only when the authorized work is complete. A branch push remains outstanding. Do not treat earlier results as proof of the current uncommitted tree.
+- [ ] Release gates remain open. No real provider credentials, live card writes, physical playback, Synology NAS testing, exact release artifact, backup/rollback drill or full third-party license review has been verified. No Docker Hub image has been published, and no registry actions are authorized by this handoff. The release workflow is manual and can push a candidate before promotion, so invoking it requires explicit release authorization.
+
+### Evidence and checks to repeat
+
+The full Docker suite passed 101 tests with current source and tests mounted at integration commit `13bb536`. A focused assigned storage, worker, legacy and integration Docker suite passed 51 tests earlier. The offline two-account journey passed independently. Ruff passed for the assigned Python files. An ARM64 Docker Desktop browser smoke passed with fake disconnected credentials. A separate fake-provider journey exercised a successful sync. Native ARM64 and emulated amd64 runtime images passed non-root, read-only offline import, asset and tool checks before the latest Dockerfile update. The latest ARM64 `spot2yoto-scanfix:local` runtime build passed read-only non-root imports, absence of system pip and ensurepip, and yt-dlp extractor loading. The post-fix ARM64 and emulated amd64 local Trivy scans both completed with the same residual findings described below. Further image changes require a fresh rebuild and rescan. Record exact current results rather than assuming these carry forward.
+
+The initial Dockerfile scrub build failed because the heredoc used the shell interpreter. The interpreter was corrected and the ARM64 alternate build succeeded. An initial Ruff invocation failed to create `/app/.ruff_cache` in the non-root image. Use `--no-cache`. Final CI and validation of later uncommitted changes remain pending, including any failures observed by the integrator while work continued. Do not waive failures without identifying their cause.
+
+Run from the repository root with Docker. The test target uses no host production volumes. The browser test requires Docker, Python Playwright and its Chromium installation.
+
+```sh
+docker build --target test -t spot2yoto-test .
+docker run --rm --network none spot2yoto-test
+docker run --rm --network none spot2yoto-test ruff check --no-cache src tests
+docker compose config --quiet
+docker build --target runtime -t spot2yoto:local .
+python tests/browser_smoke.py
+docker build --target runtime -t spot2yoto-scanfix:local .
+docker run --rm --network none --read-only --tmpfs /tmp:rw,noexec,nosuid,nodev,size=128m --entrypoint sh spot2yoto-scanfix:local -c 'yt-dlp --ignore-config --no-plugin-dirs --list-extractors >/dev/null && ffmpeg -version >/dev/null && ffprobe -version >/dev/null && deno --version >/dev/null'
+```
+
+The ARM64 and emulated amd64 local Trivy 0.77.0 rescans each reported no secrets and no fixable HIGH/CRITICAL findings, but reported 74 HIGH/CRITICAL package findings across 36 distinct unfixed advisories. Three were CRITICAL, namely CVE-2026-115490 and CVE-2026-116375 in `libmbedcrypto16` and CVE-2026-6653 in `libxml2`. Human review of reachability, mitigation, owner and review date is still required. Scan both final platform images with a current database. The source and image scan configuration excludes unfixed findings from its automatic failure threshold, which does not waive this manual gate. The original scan and local rescan were under `/private/tmp/spot2yoto-scan-EMhoaWGs/`, a temporary location that may not survive the session. See [release handoff](docs/release.md).
+
+The Dockerfile has a pending, unvalidated addition for Deno and `ordered-set` MIT notices under `/usr/share/doc/spot2yoto-notices`. Existing images contain Python distribution and Debian package notices. The complete bundled third-party notice and redistribution audit remains open before distribution. The builder clears public keys embedded in the unrelated Shahid extractor and asserts its expected layout. Recheck this on yt-dlp upgrades and rescan the resulting image and layers.
 
 ## 1. Product and operating model
 

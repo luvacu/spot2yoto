@@ -1,233 +1,62 @@
-# spot2yoto
+# Spot2Yoto
 
-```
-╔═════════════════════════════════════════════════════════════════════════════════════╗
-║                                                                                     ║
-║                                                          ___                        ║
-║                                ,-.----.                ,--.'|_                      ║
-║                                \    /  \     ,---.     |  | :,'                     ║
-║                     .--.--.    |   :    |   '   ,'\    :  : ' :                     ║
-║                    /  /    '   |   | .\ :  /   /   | .;__,'  /                      ║
-║                   |  :  /`./   .   : |: | .   ; ,. : |  |   |                       ║
-║                   |  :  ;_     |   |  \ : '   | |: : :__,'| :                       ║
-║                    \  \    `.  |   : .  | '   | .; :   '  : |__                     ║
-║                     `----.   \ :     |`-' |   :    |   |  | '.'|                    ║
-║                    /  /`--'  / :   : :     \   \  /    ;  :    ;                    ║
-║                   '--'.     /  |   | :      `----'     |  ,   /                     ║
-║                     `--'---'   `---'.|  ,----,          ---`-'                      ║
-║                                  `---`.'   .' \                                     ║
-║                                     ,----,'    |                                    ║
-║                                     |    :  .  ;                                    ║
-║                                     ;    |.'  /                                     ║
-║                                     `----'/  ;                                      ║
-║                                       /  ;  /                                       ║
-║                                      ;  /  /-,                                      ║
-║                                     /  /  /.`|                                      ║
-║                                   ./__;      :                                      ║
-║                                   |   :    .'                                       ║
-║                                   ;   | .'   ___                                    ║
-║                                   `---'    ,--.'|_                                  ║
-║                                  ,---.     |  | :,'     ,---.                       ║
-║                                 '   ,'\    :  : ' :    '   ,'\                      ║
-║                         .--,   /   /   | .;__,'  /    /   /   |                     ║
-║                       /_ ./|  .   ; ,. : |  |   |    .   ; ,. :                     ║
-║                    , ' , ' :  '   | |: : :__,'| :    '   | |: :                     ║
-║                   /___/ \: |  '   | .; :   '  : |__  '   | .; :                     ║
-║                    .  \  ' |  |   :    |   |  | '.'| |   :    |                     ║
-║                     \  ;   :   \   \  /    ;  :    ;  \   \  /                      ║
-║                      \  \  ;    `----'     |  ,   /    `----'                       ║
-║                       :  \  \               ---`-'                                  ║
-║                        \  ' ;                                                       ║
-║                         `--`                                                        ║
-║                                                                                     ║
-║        ♫ ♪  Spotify playlists ══════► Yoto MYO cards  ♪ ♫                           ║
-║                                                                                     ║
-║          ┌──────────┐    download    ┌──────────┐                                   ║
-║          │ ░░░░░░░░ │   & upload     │ ┌──────┐ │                                   ║
-║          │ ░ Spot ░ │ ═══════════>   │ │ MYO  │ │                                   ║
-║          │ ░ ify  ░ │   chapters     │ │ Card │ │                                   ║
-║          │ ░░░░░░░░ │   + artwork    │ └──────┘ │                                   ║
-║          └──────────┘                └──────────┘                                   ║
-║                                                                                     ║
-╚═════════════════════════════════════════════════════════════════════════════════════╝
+Spot2Yoto discovers Spotify playlist links in Yoto Make Your Own card descriptions and offers a browser dashboard to preview and synchronize them. Multiple playlists are merged in description order, with duplicate tracks kept at their first occurrence. A worker runs requested and scheduled jobs. A separate web process serves the dashboard.
+
+Spotify supplies playlist metadata. Audio is found separately using a YouTube search through yt-dlp and converted with FFmpeg. It is **not downloaded from Spotify**. Search results may be missing, unavailable or incorrect. Check that you have permission to obtain and use the audio, review results and listen to the card. The sync blocks incomplete sources and keeps a journal around card writes, but it cannot eliminate every concurrent edit or guarantee that a matched recording is correct.
+
+**Release status.** the checked-in Compose file uses the development image `spot2yoto:local`. It is not a downloadable release. A release must supply a verified Docker Hub image reference with a version and multi-platform index digest. The browser smoke test has run on ARM64 Docker Desktop. Both native ARM64 and emulated amd64 runtime images passed offline non-root, read-only import and asset checks, including FFmpeg/ffprobe 7.1.6-0+deb13u1, Deno 2.9.9 and yt-dlp 2026.12.06. A Synology NAS, real provider accounts, physical playback, the release workflow and the exact release artifact have not been verified. See [release handoff](docs/release.md).
+
+## Start the dashboard
+
+You need Docker with Compose, a Yoto account with MYO cards, and Spotify and Yoto developer applications. For a released build, obtain the release's `docker-compose.yml` and checksum from its trusted release page and verify the checksum. For local development, build the image from this checkout:
+
+```sh
+docker build --target runtime -t spot2yoto:local .
 ```
 
-Creating custom Yoto players used to be a massive pain — manually downloading tracks, converting formats, uploading one by one, losing your place when playlists changed. No more. Just paste a Spotify playlist URL (or several) into a MYO card's description and let spot2yoto handle the rest. It downloads the audio, uploads it with cover art and chapters, and keeps everything in sync. Run it again whenever playlists change; it only syncs what's new.
+1. Place the Compose file in a private project folder. Beside it create a `setup` directory and a file named `claim.txt`. Put a unique random base64url code representing at least 32 random bytes in the file. A password manager can generate one. Do not use a sample or reuse a recovery code. The web container runs as UID/GID `10001:10001`. Grant that identity read and directory traversal access without making the code public.
+2. For access on the Docker host, leave `PUBLIC_BASE_URL` as `http://127.0.0.1:8080` and the default loopback port binding. Start the project with your container manager or `docker compose up -d`. Open `http://127.0.0.1:8080` **on that host**. For a remote browser, use an SSH local forward with the same loopback origin or configure the HTTPS proxy below. The browser's loopback address is its own machine.
+3. Enter the setup code and choose a passphrase of at least 14 characters. Save the one-time recovery code in a password manager. Remove `setup/claim.txt` after successful setup. If setup is locked, check that the file is a regular readable file with a valid code and that no administrator has already been created.
+4. Open **Connections**, enter the public Spotify and Yoto client IDs and register the exact callback URIs shown there in the corresponding developer applications. Connect each account through the provider consent screen. Changing a client ID requires reconnection. Keep client secrets and provider tokens out of Compose and screenshots.
+5. In the Yoto app, add one or more canonical `https://open.spotify.com/playlist/<id>` links to a MYO card's description. In Spot2Yoto select **Preview**, inspect the recorded card and proposed changes, then use **Sync now** or apply an explicitly reviewed change. Inspect the run and listen to the resulting card. Enable the schedule only after a satisfactory preview and sync. It starts paused and accepts intervals of 1–720 hours.
 
-## Prerequisites
+A preview does not publish card content. A first replacement of nonempty unverified content, a substantial removal, an unexpected remote edit, or a retained restore can require a fresh review. Reviews expire, and changes made after preview can invalidate them. If a write's response is lost, the worker compares the card with the journal before allowing another write. Review blocked or uncertain results in Runs rather than repeatedly submitting syncs.
 
-- [Docker](https://docs.docker.com/get-docker/)
-- A [Yoto Developer](https://dashboard.yoto.dev/) app (for API access)
-- A [Spotify Developer](https://developer.spotify.com/dashboard) app (free, for playlist metadata)
-- A Yoto account with MYO cards
+## Remote access and Synology
 
-## Quick Start
+The Compose file uses named volumes and can be imported as a project in a compatible Synology Container Manager installation once a verified release image is available. These instructions are not a claim that a particular DSM or NAS model has been tested. Create the private project and setup folder using the NAS file manager and arrange the UID/GID access above. Avoid deleting project volumes when removing or recreating a project.
 
-The included `./spot2yoto` command keeps the Docker details out of the normal
-workflow. Docker builds the image automatically the first time you use it.
+For remote access, configure your own HTTPS reverse proxy and set `PUBLIC_BASE_URL` to its exact HTTPS origin, for example `https://music.example.net` with no path, trailing query or fragment. Set `TRUSTED_PROXY` to `true` only for a trusted proxy that overwrites incoming forwarded host, scheme and client-address headers. The application trusts one proxy hop. Configure the proxy to forward the expected host and scheme, suppress OAuth query strings in access logs, and protect the upstream port from direct access. The default published port is loopback-only. Change the host bind only if your proxy needs a reachable private address and firewall it appropriately. Register callbacks again if the origin changes.
 
-```bash
-# 1. Create config
-./spot2yoto config init
-# Edit ~/.config/spot2yoto/config.yaml with your Yoto and Spotify credentials (see setup sections below)
+Run SQLite and lock files on local storage with reliable POSIX locking, not SMB or NFS. Both services need the shared `data` and `credentials` volumes. `web-private` holds the persistent session key, and `cache` is disposable media storage used by the worker. They run as the same non-root identity. The web and worker processes both have access to provider credentials, so compromise of either is within the credential trust boundary. Keep the host, project files and volumes private.
 
-# 2. Authenticate
-./spot2yoto auth yoto       # Prints a URL to visit for Yoto device code auth
-./spot2yoto auth spotify    # Prints the Spotify OAuth URL
+## Operations and recovery
 
-# 3. Set up a card
-# Go to the Yoto app, edit a MYO card's description, paste one or more Spotify playlist URLs
+Use **Runs** to inspect card outcomes and events. A fresh worker heartbeat indicates that the process is responding, not that a sync succeeded. A queued run stays queued when the worker is offline. If credentials expire, use **Connections** to reconnect. Failures in one Yoto account do not necessarily prevent another from finishing. Check free disk space, container logs and provider permissions for repeated failures. Container Manager's log viewer or `docker compose logs web worker` are secondary diagnostics. Avoid sharing OAuth callback URLs, credentials or private card data.
 
-# 4. Sync
-./spot2yoto sync --dry-run   # Preview what will happen
-./spot2yoto sync             # Download, upload, and update cards
+If a password is lost, use the saved recovery code on the recovery page. If both are lost, create a new private `setup/recover.txt` with a fresh random base64url code of at least 32 bytes, enter it on that page with a new passphrase, save the new recovery code and remove the file. The original claim code cannot be reused. Password recovery invalidates sessions and pending OAuth attempts.
+
+For a card restore, open its recorded card details, preview a retained version and apply its review. Restore checks retained media and current card state. It cannot guarantee recovery if upstream media no longer exists. A restored card is held for review before a later sync can replace it. A remote write may already have succeeded even when its response was lost. Resolve its journal state in the dashboard before retrying.
+
+Runs is pruned after 30 days or beyond 500 completed runs, and individual event streams are bounded. Up to five confirmed recovery versions per card are retained for 30 days. Unresolved writes remain until reconciled. The worker's cache is disposable. Do not delete live database files or lock files while services are running. Container logs rotate by default. Storage caps and cache behavior should be checked on the actual host.
+
+Before backup, pause the schedule and stop **both** services. Back up the `data`, `credentials` and `web-private` volumes together, and keep the backup encrypted and access-controlled. The cache can be excluded. To restore, keep writers stopped, restore those three volumes together into fresh volumes, deploy a compatible image with the schedule paused, check login and connections, and run a preview before resuming. Refresh tokens may have rotated since the backup. For rollback, preserve the failed state separately, restore a compatible pre-upgrade backup and the corresponding older pinned image, and reconcile unresolved remote writes. Rolling back a container alone cannot undo a card update. Never start an older binary against a newer database schema.
+
+## Moving from the old CLI
+
+Stop the old application and cron jobs first. Back up the old database, configuration and token files without printing secrets. The new application has no operator CLI. For a fresh installation, claim the administrator first, leave the schedule paused and mount a **stopped, consistent copy** at the optional `./legacy:/legacy:ro` entry in Compose. The importer accepts the fixed filenames `config.yaml`, `state.db`, `tokens.json`, `.spotify_cache`, and `tokens/*.json` in that directory. It rejects a database with SQLite sidecars or an unsupported schema. Files must be owned by root or the application UID, must not be world-writable or symlinks, and must meet the importer’s file size and type limits. Open **Import legacy data**, inspect and explicitly confirm. Import requires a fresh destination before connecting providers or running jobs.
+
+The importer copies public client IDs and archives supported historical database rows for inspection. It does not assign old unscoped rows to an account, import tokens or reuse old cached audio. Reconnect each provider, preview live cards and approve any first replacement that needs review. Keep the original backup. A recognized old database already in the active data volume is backed up and migrated at startup, with old rows preserved separately. Unrecognized or newer schemas fail closed. See [operator notes](docs/operations.md) for troubleshooting and recovery details.
+
+## Development and validation
+
+Tests use an isolated Docker image and fake providers. Never mount household volumes or use real credentials in tests.
+
+```sh
+docker build --target test -t spot2yoto-test .
+docker run --rm --network none spot2yoto-test
+docker run --rm --network none spot2yoto-test ruff check --no-cache src tests
+docker compose config --quiet
 ```
 
-## Commands
-
-| Command | Description |
-|---------|-------------|
-| `auth yoto [NAME]` | Authenticate a Yoto account (default name: `default`) |
-| `auth spotify` | Authenticate with Spotify (OAuth) |
-| `auth clear --service spotify` | Clear Spotify auth cache (forces re-auth on next run) |
-| `auth clear --service yoto` | Clear Yoto tokens (optionally `--account NAME`) |
-| `auth status` | Show authentication status for all accounts |
-| `cards list [--account NAME]` | List MYO cards (default: all accounts) |
-| `cards show ID [--account NAME]` | Show full card details as JSON |
-| `sync [--account NAME]` | Discover and sync cards with Spotify links (default: all accounts) |
-| `sync --dry-run` | Preview sync without making changes |
-| `sync --force` | Force re-sync even if playlist snapshot is unchanged |
-| `status` | Show sync history |
-| `config init` | Create default config file |
-
-Common commands:
-
-```bash
-./spot2yoto cards list
-./spot2yoto -v sync
-./spot2yoto build            # rebuild after changing code or dependencies
-./spot2yoto test             # rebuild and run the full test suite
-./spot2yoto shell            # open a shell in the development image
-```
-
-## How Mapping Works
-
-No config file mapping needed. Just put one or more Spotify playlist URLs anywhere in a [MYO card's description](https://my.yotoplay.com/my-cards/playlists):
-
-```
-This card has my kids' favorite songs!
-https://open.spotify.com/playlist/37i9dQZF1DXaKIA8E7WcJj
-https://open.spotify.com/playlist/4hOKQuZbraPDIfaGbM3lKI
-```
-
-spot2yoto scans all your MYO cards, finds any Spotify playlist URLs, validates they're reachable, merges the tracks (deduplicating across playlists), and syncs them to the card. Cover art is taken from the first playlist that has one.
-
-## Deduplication
-
-Six layers prevent unnecessary work:
-
-1. **Playlist snapshot** — skips the entire card if none of its Spotify playlists have changed
-2. **Per-track diff** — only downloads/uploads tracks that are new; duplicates across playlists on the same card are merged automatically
-3. **Download cache** — downloaded MP3s are cached by track ID, so re-syncing or sharing a track across cards never re-downloads
-4. **Cross-card upload reuse** — if a track was already uploaded for one card, its transcoded audio is reused for any other card that needs it
-5. **File SHA256** — Yoto's API skips re-upload if the audio file already exists on their servers
-6. **Media cache** — cover art and album icon URLs are mapped to Yoto media IDs in the local DB, avoiding redundant image uploads
-
-## Scheduled Sync
-
-```cron
-0 2 * * * cd /path/to/spot2yoto && ./spot2yoto -q sync
-```
-
-## Docker Details
-
-Compose builds one local image. Config and tokens are mounted from
-`~/.config/spot2yoto/`; state and downloaded audio remain in named volumes, so
-rebuilding or removing a temporary container does not lose anything. The
-`./spot2yoto` wrapper is only a small shortcut around Compose and can be read or
-changed without learning another tool.
-
-```yaml
-volumes:
-  - ~/.config/spot2yoto → /root/.config/spot2yoto   # config + tokens
-  - spot2yoto-state     → /root/.local/share/spot2yoto  # sync state (SQLite)
-  - spot2yoto-cache     → /root/.cache/spot2yoto        # download cache
-```
-
-## Config File
-
-Located at `~/.config/spot2yoto/config.yaml`:
-
-```yaml
-yoto:
-  client_id: "your-yoto-client-id"
-spotify:
-  client_id: "your-spotify-client-id"
-  client_secret: "your-spotify-client-secret"
-download:
-  format: mp3
-  output_dir: "~/.cache/spot2yoto/downloads"
-sync:
-  max_retries: 3
-  transcode_poll_interval: 2
-  transcode_poll_max_attempts: 60
-```
-
-## Yoto Developer App Setup
-
-1. Go to https://dashboard.yoto.dev/ and sign up
-2. Create an application with these settings:
-   - **Application Type**: Public Client
-   - **Allowed Callback URLs**: `http://localhost:8888/callback`
-   - **Allowed Logout URLs**: `http://localhost:8888/logout`
-3. Copy the Client ID into `yoto.client_id` in your config
-
-## Spotify Developer App Setup
-
-1. Go to https://developer.spotify.com/dashboard
-2. Create an app (name and description can be anything)
-3. Check **Web API** under APIs used
-4. Add redirect URI: `http://127.0.0.1:8888/callback`
-5. Under **User Management**, add your Spotify account email
-6. Copy Client ID and Client Secret into your config
-
-## Architecture
-
-**Key modules:**
-
-| Module | Purpose |
-|--------|---------|
-| `cli.py` | Click CLI entry point (groups: `auth`, `cards`, `config`, `sync`, `status`) |
-| `sync.py` | Sync orchestrator — discover mappings, diff, download, upload |
-| `ui.py` | Rich-powered output — colors, emoji, tables, panels, sync summary |
-| `yoto_client.py` | Yoto API client with auto token refresh and rate limit retry (capped at 60s) |
-| `yoto_auth.py` | OAuth device code flow for Yoto |
-| `spotify.py` | Spotify API via spotipy + yt-dlp audio download |
-| `state.py` | SQLite state DB (tables: `card_state`, `sync_state`, `media_cache`) |
-| `models.py` | Pydantic models for config, tokens, Spotify data, Yoto data |
-| `config.py` | YAML config loading from `~/.config/spot2yoto/config.yaml` |
-
-## Testing
-
-Tests run inside Docker. A pre-commit hook runs them automatically before each commit.
-
-```bash
-./spot2yoto test
-```
-
-## Versioning
-
-Version is derived from git tags via `setuptools-scm` + `hatch-vcs`. To release:
-
-```bash
-git tag v0.x.y && git push origin v0.x.y
-```
-
-The CI workflow (`.github/workflows/release.yml`) builds and pushes multi-platform Docker images (amd64 + arm64) to `ghcr.io` on tag push.
-
-## Local Development
-
-Edit files normally, then run `./spot2yoto test`. The development image includes
-Python, uv, ffmpeg, yt-dlp, and its JavaScript runtime, so the host only needs
-Docker. Rebuilds reuse Docker's dependency layers when `pyproject.toml` and
-`uv.lock` have not changed.
+The browser smoke test uses disconnected fake credentials to check safe authentication failure. The separate offline journey test uses fake providers for a successful sync. The browser test needs a local runtime image, Python Playwright and its Chromium installation. See [developer guidance](CLAUDE.md). It exercises a local fake-provider journey, not physical playback or a NAS. See [security reporting](SECURITY.md) for vulnerability handling and [release handoff](docs/release.md) for remaining gates.

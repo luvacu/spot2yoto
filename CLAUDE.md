@@ -1,81 +1,24 @@
-# CLAUDE.md
+# Repository guidance
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+Spot2Yoto is browser-operated. Flask handles setup, accounts, preview, run history and schedule changes. A separate worker calls `SyncService`. Spotify provides metadata, while yt-dlp searches a separate source for audio and FFmpeg converts it. Do not describe the audio as downloaded from Spotify or assume a search match is correct.
 
-## What this project does
+## Validation
 
-spot2yoto syncs Spotify playlists to Yoto MYO cards. Users paste Spotify playlist URLs into MYO card descriptions, and the tool discovers them, downloads audio via yt-dlp (YouTube Music search), uploads to Yoto, and keeps cards in sync when playlists change.
+Use isolated Docker storage and fake providers. Never run destructive tests against household cards or mount real credentials. The test target's default command runs pytest offline:
 
-## Build and run
-
-Everything runs in Docker. Do not use `uv run` locally.
-
-```bash
-docker compose build                              # build image
-docker compose run --rm spot2yoto sync -v          # run sync
-docker compose run --rm spot2yoto --help            # any CLI command
-docker compose run --rm spot2yoto auth yoto         # auth flow
-docker compose run --rm spot2yoto cards list        # list cards
+```sh
+docker build --target test -t spot2yoto-test .
+docker run --rm --network none spot2yoto-test
+docker run --rm --network none spot2yoto-test ruff check --no-cache src tests
+docker compose config --quiet
 ```
 
-## Testing
+For the browser smoke test, build the runtime image as `spot2yoto:local`, install Python Playwright and Chromium, then run `python tests/browser_smoke.py` on a host with Docker access. It creates isolated project resources. Inspect the test before running it. Run the checks appropriate to a change and record actual results. Mock tests do not establish NAS compatibility, provider behavior or physical playback.
 
-Tests run inside Docker. Always validate changes by running the full test suite:
+## Code and safety boundaries
 
-```bash
-docker build --build-arg SETUPTOOLS_SCM_PRETEND_VERSION=0.1.0 -t spot2yoto-test .
-docker run --rm --entrypoint "uv" spot2yoto-test run pytest -v
-```
-
-Run tests after any code change before considering the task complete.
-
-## Architecture
-
-**Sync flow** (`sync.py` orchestrates everything):
-1. `discover_mappings()` — scan MYO card descriptions for Spotify URLs
-2. `fetch_playlist()` — get tracks from Spotify, merge multiple playlists per card
-3. Composite snapshot check — skip card if all playlist snapshot_ids unchanged
-4. `compute_diff()` — determine new/removed tracks
-5. `download_track()` — yt-dlp searches YouTube Music, caches MP3 by track_id
-6. `upload_track()` — 4-step Yoto flow: get presigned URL → PUT file → poll transcode → get SHA256
-7. Upload cover art + per-track album icons (cached in `media_cache` table)
-8. `update_card_content()` — POST chapters with track references, cover image, icons
-
-**Key modules:**
-- `cli.py` — Click CLI (groups: `auth`, `cards`, `config`, `sync`, `status`)
-- `yoto_client.py` — Yoto API client with auto token refresh, rate limit retry (capped at 60s)
-- `yoto_auth.py` — OAuth device code flow for Yoto
-- `spotify.py` — Spotify API via spotipy + yt-dlp audio download
-- `state.py` — SQLite state DB (tables: `card_state`, `sync_state`, `media_cache`)
-- `models.py` — Pydantic models for config, tokens, Spotify data, Yoto data
-- `config.py` — YAML config loading from `~/.config/spot2yoto/config.yaml`
-
-**Deduplication layers** (critical for avoiding redundant API calls):
-1. Playlist snapshot — skip card entirely if unchanged
-2. Track diff — only process new/removed tracks
-3. Download cache — yt-dlp caches by track_id on disk
-4. Cross-card upload reuse — `get_track_sha_any()` checks if track was uploaded for another card
-5. File SHA256 — Yoto skips re-upload if identical file exists
-6. Media cache — cover art and icon URLs → Yoto media IDs persisted in DB
-
-## State and config paths
-
-- **Config**: `~/.config/spot2yoto/config.yaml` (override: `SPOT2YOTO_CONFIG`)
-- **Tokens**: `~/.config/spot2yoto/tokens/{account_name}.json`
-- **State DB**: `~/.local/share/spot2yoto/state.db`
-- **Download cache**: `~/.cache/spot2yoto/downloads/`
-
-## Versioning
-
-Version is derived from git tags via `setuptools-scm` + `hatch-vcs`. To release: `git tag v0.x.y && git push origin v0.x.y`. The CI workflow (`.github/workflows/release.yml`) builds and pushes multi-platform Docker images to ghcr.io on tag push.
-
-## Exception hierarchy
-
-```
-Spot2YotoError
-├── ConfigError
-├── AuthError
-├── YotoAPIError(status_code)  →  UploadError, TranscodeError
-├── SpotifyError               →  DownloadError
-└── SyncError
-```
+- `web/` serves authenticated browser flows. `worker.py` owns scheduling, the sync lock and run lifecycle. `service.py` isolates account outcomes.
+- `state.py` and `migrations.py` manage SQLite, the durable queue, account-scoped state, reviews and the card-write journal. `sync.py`, `manifest.py` and `recovery.py` plan, publish and reconcile. Provider, credential and media modules hold external boundaries.
+- Preserve ordered playlist merging, complete-source checks, staged media, the durable journal before a remote write, read-back confirmation and recovery without automatic reposting. Keep token-bearing URLs, raw provider errors and secrets out of events and logs.
+- State, credentials, the session signing key and media cache are separate paths. Use temporary injected paths and fake credentials in tests. Never use an operator's home, tokens or database.
+- The checked-in Compose image is a local development marker. Release publication is a separate manual, environment-gated process. Do not trigger it as part of implementation. See [release handoff](docs/release.md).

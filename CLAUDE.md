@@ -15,6 +15,8 @@ docker compose config --quiet
 
 For the browser smoke test, build the runtime image as `spot2yoto:local`, install Python Playwright and Chromium, then run `python tests/browser_smoke.py` on a host with Docker access. It creates isolated project resources. Inspect the test before running it. Run the checks appropriate to a change and record actual results. Mock tests do not establish NAS compatibility, provider behavior or physical playback.
 
+First setup is password-only. The first visitor who submits and confirms a valid passphrase becomes the sole administrator. Keep fresh deployments private until setup is complete. The optional setup mount is for owner emergency recovery only. Existing administrators are preserved.
+
 ## Code and safety boundaries
 
 - `web/` serves authenticated browser flows. `worker.py` owns scheduling, the sync lock and run lifecycle. `service.py` isolates account outcomes.

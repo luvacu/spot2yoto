@@ -1,6 +1,6 @@
 {% extends 'base.html' %}{% from 'macros.html' import passwords %}
 {% block title %}Recover access{% endblock %}
 {% block content %}<section class="panel narrow"><h1>Recover access</h1>
-<p>Use your saved recovery code or a new code in <code>setup/recover.txt</code>. Resetting your password signs out all devices.</p>
+<p>Enter your saved recovery code. If an owner has mounted a recovery file, you can enter its code instead. Resetting your password signs out all devices.</p>
 <form method="post">{{ csrf() }}<label>Recovery code<input required type="password" name="recovery_code" autocomplete="off"></label>
 {{ passwords() }}<button>Reset password</button></form></section>{% endblock %}

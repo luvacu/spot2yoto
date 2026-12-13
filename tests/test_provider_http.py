@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import secrets
 import socket
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -148,7 +147,6 @@ def test_provider_http_boundaries(peer, tmp_path, monkeypatch, caplog):
             "data_dir",
             "credentials_dir",
             "web_private_dir",
-            "setup_dir",
             "legacy_dir",
             "cache_dir",
         )
@@ -160,14 +158,13 @@ def test_provider_http_boundaries(peer, tmp_path, monkeypatch, caplog):
     app.config.update(
         TESTING=True, WTF_CSRF_ENABLED=False, SERVER_NAME="127.0.0.1:8080"
     )
-    code = secrets.token_urlsafe(32)
-    (settings.setup_dir / "claim.txt").write_text(code)
     browser = app.test_client()
+    setup_page = browser.get("/setup")
+    assert setup_page.status_code == 200 and b"claim_code" not in setup_page.data
     assert (
         browser.post(
             "/setup",
             data={
-                "claim_code": code,
                 "password": "long correct passphrase",
                 "password_confirm": "long correct passphrase",
             },

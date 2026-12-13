@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import copy
 import json
-import secrets
 import time
 import uuid
 
@@ -30,7 +29,6 @@ def test_browser_worker_reference_journey(tmp_path, monkeypatch):
             "data_dir",
             "credentials_dir",
             "web_private_dir",
-            "setup_dir",
             "legacy_dir",
             "cache_dir",
         )
@@ -43,18 +41,41 @@ def test_browser_worker_reference_journey(tmp_path, monkeypatch):
         TESTING=True, WTF_CSRF_ENABLED=False, SERVER_NAME="127.0.0.1:8080"
     )
     client = app.test_client()
-    code = secrets.token_urlsafe(32)
-    (settings.setup_dir / "claim.txt").write_text(code)
+    setup_page = client.get("/setup")
+    assert setup_page.status_code == 200 and b"claim_code" not in setup_page.data
     assert (
         client.post(
             "/setup",
             data={
-                "claim_code": code,
                 "password": "long correct passphrase",
                 "password_confirm": "long correct passphrase",
             },
         ).status_code
         == 200
+    )
+
+    # Setup is one-use and the existing password survives app recreation.
+    recreated = create_app(settings)
+    recreated.config.update(
+        TESTING=True, WTF_CSRF_ENABLED=False, SERVER_NAME="127.0.0.1:8080"
+    )
+    returning = recreated.test_client()
+    assert returning.get("/setup").status_code == 404
+    assert (
+        returning.post(
+            "/setup",
+            data={
+                "password": "another long password",
+                "password_confirm": "another long password",
+            },
+        ).status_code
+        == 404
+    )
+    assert (
+        returning.post(
+            "/login", data={"password": "long correct passphrase"}
+        ).status_code
+        == 303
     )
 
     spotify, account_a, account_b = (str(uuid.uuid4()) for _ in range(3))

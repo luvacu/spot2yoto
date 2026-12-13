@@ -37,13 +37,7 @@ def exercise(project: Path):
     (project / "docker-compose.yml").write_text(
         template.replace("127.0.0.1:8080", f"127.0.0.1:{port}", 2)
     )
-    setup = project / "setup"
-    setup.mkdir(mode=0o755)
-    code = secrets.token_urlsafe(32)
     password = secrets.token_urlsafe(24)
-    claim = setup / "claim.txt"
-    claim.write_text(code)
-    claim.chmod(0o644)  # disposable fixture inside a private temp directory
 
     def compose(*args):
         return subprocess.run(
@@ -76,13 +70,14 @@ def exercise(project: Path):
             page.on("pageerror", lambda exc: errors.append(str(exc)))
             page.set_default_timeout(12000)
             page.goto(origin)
-            page.get_by_label("Setup code").fill(code)
+            expect(page).to_have_url(origin + "/setup")
+            expect(page.locator('input[name="claim_code"]')).to_have_count(0)
             page.get_by_label("New password").fill(password)
             page.get_by_label("Repeat password").fill(password)
             page.get_by_role("button", name="Create administrator").click()
             expect(page.locator("code.secret")).to_have_count(1)
             recovery_code = page.locator("code.secret").inner_text()
-            claim.unlink()
+            assert context.request.get(origin + "/setup").status == 404
             page.get_by_text("Continue").click()
             expect(page.locator("h1")).to_have_text("Overview")
             expect(page.locator("[data-heartbeat]")).to_have_text("Online")
@@ -177,6 +172,11 @@ def exercise(project: Path):
             compose("up", "-d", "--force-recreate", "--wait", "--wait-timeout", "70")
             page.goto(origin + "/schedule")
             expect(page.get_by_label("Interval in hours")).to_have_value("7")
+            page.get_by_role("button", name="Sign out").click()
+            expect(page.locator("h1")).to_have_text("Sign in")
+            page.get_by_label("Password", exact=True).fill(password)
+            page.get_by_role("button", name="Sign in").click()
+            expect(page.locator("h1")).to_have_text("Overview")
             page.get_by_role("button", name="Sign out").click()
             expect(page.locator("h1")).to_have_text("Sign in")
             page.get_by_role("link", name="Recover access").click()

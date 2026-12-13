@@ -27,25 +27,26 @@ def make_app(tmp_path):
     return app, paths
 
 
-def test_claim_once_and_private_session(tmp_path):
+def test_setup_once_and_private_session(tmp_path):
     app, paths = make_app(tmp_path)
-    code = secrets.token_urlsafe(32)
-    (paths["setup_dir"] / "claim.txt").write_text(code)
+    paths["setup_dir"].rmdir()
     client = app.test_client()
     assert client.get("/").status_code == 302
     bad = client.post(
         "/setup",
         data={
-            "claim_code": "wrong",
             "password": "long correct passphrase",
-            "password_confirm": "long correct passphrase",
+            "password_confirm": "different passphrase",
         },
     )
     assert bad.status_code == 200
+    from spot2yoto.state import StateDB
+
+    with StateDB(app.extensions["spot2yoto_settings"].db_path) as db:
+        assert db.conn.execute("SELECT COUNT(*) FROM admin").fetchone()[0] == 0
     response = client.post(
         "/setup",
         data={
-            "claim_code": code,
             "password": "long correct passphrase",
             "password_confirm": "long correct passphrase",
         },
@@ -68,20 +69,23 @@ def test_claim_once_and_private_session(tmp_path):
     )
 
 
-def test_recovery_file_cannot_reuse_claim(tmp_path):
+def test_recovery_file_cannot_reuse_legacy_claim(tmp_path):
+    from spot2yoto.state import StateDB
+    from spot2yoto.web import _digest
+
     app, paths = make_app(tmp_path)
-    code = secrets.token_urlsafe(32)
-    (paths["setup_dir"] / "claim.txt").write_text(code)
-    (paths["setup_dir"] / "recover.txt").write_text(code)
     client = app.test_client()
-    data = {
-        "claim_code": code,
+    password = {
         "password": "long correct passphrase",
         "password_confirm": "long correct passphrase",
     }
-    assert client.post("/setup", data=data).status_code == 200
+    assert client.post("/setup", data=password).status_code == 200
+    code = secrets.token_urlsafe(32)
+    (paths["setup_dir"] / "recover.txt").write_text(code)
+    with StateDB(app.extensions["spot2yoto_settings"].db_path) as db:
+        db.conn.execute("UPDATE admin SET claim_digest=? WHERE id=1", (_digest(code),))
     client.post("/logout")
-    recovery = client.post(
+    client.post(
         "/recover",
         data={
             "recovery_code": code,
@@ -89,10 +93,97 @@ def test_recovery_file_cannot_reuse_claim(tmp_path):
             "password_confirm": "new correct passphrase",
         },
     )
-    assert recovery.status_code == 200
     assert (
         client.post("/login", data={"password": "new correct passphrase"}).status_code
         == 200
+    )
+    assert (
+        client.post("/login", data={"password": "long correct passphrase"}).status_code
+        == 303
+    )
+
+
+def test_recovery_code_and_optional_recovery_file(tmp_path):
+    import re
+
+    app, paths = make_app(tmp_path)
+    client = app.test_client()
+    first = client.post(
+        "/setup",
+        data={
+            "password": "long correct passphrase",
+            "password_confirm": "long correct passphrase",
+        },
+    )
+    recovery_code = (
+        re.search(rb'<code class="secret">([^<]+)</code>', first.data).group(1).decode()
+    )
+    client.post("/logout")
+    new = {
+        "recovery_code": recovery_code,
+        "password": "new correct passphrase",
+        "password_confirm": "new correct passphrase",
+    }
+    assert b'class="secret"' in client.post("/recover", data=new).data
+    assert b"Recovery could not be completed" in client.post("/recover", data=new).data
+    file_code = secrets.token_urlsafe(32)
+    (paths["setup_dir"] / "recover.txt").write_text(file_code)
+    newer = {
+        "recovery_code": file_code,
+        "password": "another correct passphrase",
+        "password_confirm": "another correct passphrase",
+    }
+    assert b'class="secret"' in client.post("/recover", data=newer).data
+    assert (
+        b"Recovery could not be completed" in client.post("/recover", data=newer).data
+    )
+
+
+def test_concurrent_setup_creates_one_admin(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from werkzeug.security import check_password_hash
+
+    from spot2yoto.state import StateDB
+
+    app, _ = make_app(tmp_path)
+    barrier = Barrier(2)
+
+    def create(password):
+        with app.test_client() as client:
+            barrier.wait()
+            return client.post(
+                "/setup", data={"password": password, "password_confirm": password}
+            ).status_code
+
+    passwords = ["first long passphrase", "second long passphrase"]
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        statuses = list(pool.map(create, passwords))
+    assert sorted(statuses) == [200, 404]
+    with StateDB(app.extensions["spot2yoto_settings"].db_path) as db:
+        rows = db.conn.execute(
+            "SELECT password_hash, claim_digest FROM admin"
+        ).fetchall()
+        assert len(rows) == 1 and rows[0]["claim_digest"] == ""
+        assert (
+            sum(
+                check_password_hash(rows[0]["password_hash"], value)
+                for value in passwords
+            )
+            == 1
+        )
+    assert (
+        app.test_client()
+        .post(
+            "/setup",
+            data={
+                "password": "third long passphrase",
+                "password_confirm": "third long passphrase",
+            },
+        )
+        .status_code
+        == 404
     )
 
 
@@ -102,13 +193,10 @@ def test_oauth_state_is_single_use_and_session_bound(tmp_path, monkeypatch):
     from spot2yoto.web import oauth_routes
 
     app, paths = make_app(tmp_path)
-    code = secrets.token_urlsafe(32)
-    (paths["setup_dir"] / "claim.txt").write_text(code)
     client = app.test_client()
     client.post(
         "/setup",
         data={
-            "claim_code": code,
             "password": "long correct passphrase",
             "password_confirm": "long correct passphrase",
         },
@@ -168,14 +256,11 @@ def test_denied_oauth_consumes_state_without_creating_connection(tmp_path):
 
     from spot2yoto.state import StateDB
 
-    app, paths = make_app(tmp_path)
-    code = secrets.token_urlsafe(32)
-    (paths["setup_dir"] / "claim.txt").write_text(code)
+    app, _ = make_app(tmp_path)
     client = app.test_client()
     client.post(
         "/setup",
         data={
-            "claim_code": code,
             "password": "long correct passphrase",
             "password_confirm": "long correct passphrase",
         },
@@ -225,8 +310,6 @@ def test_https_proxy_csrf_host_origin_and_session_expiry(tmp_path):
         )
     )
     app.config.update(TESTING=True)
-    code = secrets.token_urlsafe(32)
-    (paths["setup_dir"] / "claim.txt").write_text(code)
     client = app.test_client()
     headers = {"X-Forwarded-Host": "music.example.test", "X-Forwarded-Proto": "https"}
     setup = client.get("/setup", headers=headers)
@@ -236,7 +319,6 @@ def test_https_proxy_csrf_host_origin_and_session_expiry(tmp_path):
     )
     data = {
         "csrf_token": token,
-        "claim_code": code,
         "password": "long correct passphrase",
         "password_confirm": "long correct passphrase",
     }
@@ -275,14 +357,11 @@ def test_https_proxy_csrf_host_origin_and_session_expiry(tmp_path):
 
 
 def test_stale_schedule_and_security_rate_limit(tmp_path):
-    app, paths = make_app(tmp_path)
-    code = secrets.token_urlsafe(32)
-    (paths["setup_dir"] / "claim.txt").write_text(code)
+    app, _ = make_app(tmp_path)
     client = app.test_client()
     client.post(
         "/setup",
         data={
-            "claim_code": code,
             "password": "long correct passphrase",
             "password_confirm": "long correct passphrase",
         },
@@ -303,21 +382,6 @@ def test_stale_schedule_and_security_rate_limit(tmp_path):
         ).status_code
         == 429
     )
-
-
-def test_invalid_setup_file_is_rejected(tmp_path):
-    app, paths = make_app(tmp_path)
-    (paths["setup_dir"] / "claim.txt").write_bytes(b"\xff\xfe")
-    result = app.test_client().post(
-        "/setup",
-        data={
-            "claim_code": "test",
-            "password": "long correct passphrase",
-            "password_confirm": "long correct passphrase",
-        },
-    )
-    assert result.status_code == 200
-    assert b"Setup could not be completed" in result.data
 
 
 def test_localhost_redirect_is_narrow_and_canonical(tmp_path):

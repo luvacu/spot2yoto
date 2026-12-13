@@ -273,37 +273,32 @@ def create_app(settings=None):
         if db().conn.execute("SELECT 1 FROM admin WHERE id=1").fetchone():
             abort(404)
         if request.method == "POST":
-            code = _read_code(settings.setup_dir / "claim.txt")
-            if not code or not hmac.compare_digest(
-                _digest(code), _digest(request.form.get("claim_code", ""))
-            ):
+            try:
+                password = _password()
+                password_hash = generate_password_hash(password, method="scrypt")
+                recovery = _new_recovery()
+                conn = db().conn
+                conn.execute("BEGIN IMMEDIATE")
+                if conn.execute("SELECT 1 FROM admin WHERE id=1").fetchone():
+                    conn.rollback()
+                    abort(404)
+                conn.execute(
+                    "INSERT INTO admin(id,password_hash,recovery_digest,session_generation,claim_digest) VALUES(1,?,?,1,?)",
+                    (password_hash, _digest(recovery), ""),
+                )
+                conn.commit()
+            except ValueError as exc:
+                db().conn.rollback()
+                flash(str(exc), "error")
+            except (sqlite3.Error, OSError):
+                db().conn.rollback()
                 flash("Setup could not be completed.", "error")
             else:
-                try:
-                    password = _password()
-                    recovery = _new_recovery()
-                    conn = db().conn
-                    conn.execute("BEGIN IMMEDIATE")
-                    conn.execute(
-                        "INSERT INTO admin(id,password_hash,recovery_digest,session_generation,claim_digest) VALUES(1,?,?,1,?)",
-                        (
-                            generate_password_hash(password, method="scrypt"),
-                            _digest(recovery),
-                            _digest(code),
-                        ),
-                    )
-                    conn.commit()
-                    session.clear()
-                    login_user(Admin(1))
-                    session.permanent = True
-                    session["recent_auth"] = int(time.time())
-                    return render_template("recovery_code.html", recovery_code=recovery)
-                except ValueError as exc:
-                    db().conn.rollback()
-                    flash(str(exc), "error")
-                except (sqlite3.Error, OSError):
-                    db().conn.rollback()
-                    flash("Setup could not be completed.", "error")
+                session.clear()
+                login_user(Admin(1))
+                session.permanent = True
+                session["recent_auth"] = int(time.time())
+                return render_template("recovery_code.html", recovery_code=recovery)
         return render_template("setup.html")
 
     @app.route("/login", methods=["GET", "POST"])

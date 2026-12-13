@@ -3,8 +3,7 @@
 {% block content %}
 <section class="panel narrow">
 <p class="eyebrow">First visit</p><h1>Set up Spot2Yoto</h1>
-<p>Enter the private code from <code>setup/claim.txt</code> and choose an administrator password.</p>
+<p>Choose an administrator password to secure this installation.</p>
 <form method="post">{{ csrf() }}
-<label>Setup code<input type="password" required name="claim_code" autocomplete="off"></label>
 {{ passwords() }}<button>Create administrator</button>
 </form></section>{% endblock %}

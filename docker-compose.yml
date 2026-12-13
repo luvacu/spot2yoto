@@ -31,7 +31,8 @@ services:
       - data:/data
       - credentials:/credentials
       - web-private:/web-private
-      - ./setup:/setup:ro
+      # Optional: mount only for owner emergency recovery via setup/recover.txt.
+      # - ./setup:/setup:ro
       # - ./legacy:/legacy:ro
     healthcheck:
       test:

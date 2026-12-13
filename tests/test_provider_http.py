@@ -177,7 +177,7 @@ def test_provider_http_boundaries(peer, tmp_path, monkeypatch, caplog):
         ).status_code
         == 303
     )
-    start = browser.post("/connections/yoto/start", data={"label": "Family"})
+    start = browser.post("/connections/yoto/start")
     query = parse_qs(urlsplit(start.location).query)
     assert query["code_challenge_method"] == ["S256"]
     callback = browser.get(

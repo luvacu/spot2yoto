@@ -181,7 +181,7 @@ def test_oauth_state_is_single_use_and_session_bound(tmp_path, monkeypatch):
         ).status_code
         == 303
     )
-    start = client.post("/connections/yoto/start", data={"label": "Family"})
+    start = client.post("/connections/yoto/start")
     assert start.status_code == 303
     state = parse_qs(urlsplit(start.location).query)["state"][0]
 
@@ -218,7 +218,7 @@ def test_oauth_state_is_single_use_and_session_bound(tmp_path, monkeypatch):
 
     with StateDB(app.extensions["spot2yoto_settings"].db_path) as db:
         row = db.conn.execute("SELECT id, label FROM connections").fetchone()
-        assert row["label"] == "Family"
+        assert row["label"] == "Yoto"
         path = paths["credentials_dir"] / (row["id"] + ".json")
         assert path.stat().st_mode & 0o777 == 0o600
         assert "fake-refresh" in path.read_text()
@@ -241,7 +241,7 @@ def test_denied_oauth_consumes_state_without_creating_connection(tmp_path):
     client.post(
         "/connections/settings", data={"provider": "spotify", "client_id": "client"}
     )
-    start = client.post("/connections/spotify/start", data={"label": "Family"})
+    start = client.post("/connections/spotify/start")
     state = parse_qs(urlsplit(start.location).query)["state"][0]
     assert (
         client.get(
@@ -452,3 +452,109 @@ def test_password_flows_accept_one_character_and_reject_empty_or_mismatch(tmp_pa
     assert client.post("/login", data={"password": "b"}).status_code == 303
     client.post("/logout")
     assert client.get("/recover").status_code == 404
+
+
+def test_automatic_connection_labels_reconnect_and_disconnect(tmp_path, monkeypatch):
+    import time
+    from urllib.parse import parse_qs, urlsplit
+
+    from spot2yoto.state import StateDB
+    from spot2yoto.web import oauth_routes
+
+    def fetch_token(self, url, **kwargs):
+        scope = (
+            "playlist-read-private playlist-read-collaborative"
+            if "spotify" in url
+            else "user:content:manage offline_access"
+        )
+        return {
+            "access_token": "fake",
+            "refresh_token": "fake-refresh",
+            "expires_in": 3600,
+            "scope": scope,
+        }
+
+    monkeypatch.setattr(oauth_routes.OAuth2Client, "fetch_token", fetch_token)
+    app, _ = make_app(tmp_path)
+    browser = app.test_client()
+    browser.post("/setup", data={"password": "a", "password_confirm": "a"})
+    page = browser.get("/connections")
+    assert b'name="label"' not in page.data and b"Account label" not in page.data
+    for instruction in (
+        b"https://developer.spotify.com/dashboard",
+        b"https://dashboard.yoto.dev/",
+        b"Redirect URIs",
+        b"Allowed Callback URLs",
+        b"user:content:manage",
+        b"offline_access",
+    ):
+        assert instruction in page.data
+    for provider in ("spotify", "yoto"):
+        assert f"http://127.0.0.1:8080/oauth/{provider}/callback".encode() in page.data
+        assert (
+            browser.post(
+                "/connections/settings",
+                data={"provider": provider, "client_id": "fixture"},
+            ).status_code
+            == 303
+        )
+
+    def connect(provider, connection_id=None):
+        form = {"connection_id": connection_id} if connection_id else {}
+        start = browser.post(f"/connections/{provider}/start", data=form)
+        assert start.status_code == 303
+        state = parse_qs(urlsplit(start.location).query)["state"][0]
+        response = browser.get(
+            f"/oauth/{provider}/callback",
+            query_string={"state": state, "code": "fixture"},
+        )
+        assert response.status_code == 303
+
+    connect("yoto")
+    connect("yoto")
+    connect("spotify")
+    with StateDB(app.extensions["spot2yoto_settings"].db_path) as db:
+        rows = [
+            dict(row)
+            for row in db.conn.execute(
+                "SELECT id,provider,label FROM connections WHERE status='connected' ORDER BY provider,label"
+            )
+        ]
+    assert [(row["provider"], row["label"]) for row in rows] == [
+        ("spotify", "Spotify"),
+        ("yoto", "Yoto"),
+        ("yoto", "Yoto 2"),
+    ]
+    old = rows[-1]["id"]
+    connect("yoto", old)
+    with StateDB(app.extensions["spot2yoto_settings"].db_path) as db:
+        current = db.conn.execute(
+            "SELECT id,label FROM connections WHERE provider='yoto' AND label='Yoto 2' AND status='connected'"
+        ).fetchone()
+        assert current and current["id"] != old
+        connection_id = current["id"]
+
+    assert b'name="label"' not in browser.get("/connections").data
+    endpoint = f"/connections/{connection_id}/disconnect"
+    assert browser.post(endpoint).status_code == 400
+    assert browser.post(endpoint, data={"confirm": "Yoto 2"}).status_code == 400
+    with browser.session_transaction() as session:
+        session["recent_auth"] = 0
+    assert browser.post(endpoint, data={"confirm": "yes"}).status_code == 303
+    with StateDB(app.extensions["spot2yoto_settings"].db_path) as db:
+        assert (
+            db.conn.execute(
+                "SELECT status FROM connections WHERE id=?", (connection_id,)
+            ).fetchone()[0]
+            == "connected"
+        )
+    with browser.session_transaction() as session:
+        session["recent_auth"] = int(time.time())
+    assert browser.post(endpoint, data={"confirm": "yes"}).status_code == 303
+    with StateDB(app.extensions["spot2yoto_settings"].db_path) as db:
+        assert (
+            db.conn.execute(
+                "SELECT status FROM connections WHERE id=?", (connection_id,)
+            ).fetchone()[0]
+            == "disconnected"
+        )

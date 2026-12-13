@@ -83,12 +83,24 @@ def exercise(project: Path):
             if os.environ.get("SMOKE_SCREENSHOT"):
                 page.screenshot(path=os.environ["SMOKE_SCREENSHOT"])
             page.get_by_text("Connect accounts").click()
+            for provider in ("spotify", "yoto"):
+                expect(
+                    page.get_by_text(
+                        origin + "/oauth/" + provider + "/callback", exact=True
+                    )
+                ).to_be_visible()
             for provider in ("Spotify", "Yoto"):
                 page.get_by_label("Client ID").nth(int(provider == "Yoto")).fill(
                     "fixture"
                 )
                 page.get_by_role("button", name=f"Save {provider} ID").click()
                 expect(page.get_by_text("Connection settings saved.")).to_be_visible()
+            for provider in ("Spotify", "Yoto"):
+                expect(
+                    page.get_by_role("button", name=f"Connect {provider}")
+                ).to_be_visible()
+            assert page.get_by_label("Account label").count() == 0
+            assert page.locator('form[data-oauth] input[name="label"]').count() == 0
             # Intercept the real authorization redirect without contacting a provider.
             from urllib.parse import parse_qs, urlencode, urlsplit
 
@@ -97,7 +109,7 @@ def exercise(project: Path):
             ).input_value()
             response = context.request.post(
                 origin + "/connections/yoto/start",
-                form={"label": "Denied fixture", "csrf_token": csrf},
+                form={"csrf_token": csrf},
                 headers={"Origin": origin},
                 max_redirects=0,
             )

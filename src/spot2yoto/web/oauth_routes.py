@@ -35,14 +35,6 @@ def register_oauth(app, db, settings):
     def oauth_start(provider):
         if provider not in PROVIDERS:
             abort(404)
-        label = request.form.get("label", "").strip()
-        if (
-            not label
-            or len(label) > 80
-            or any(ord(c) < 32 or c in "/\\" for c in label)
-            or label in (".", "..")
-        ):
-            abort(400)
         row = (
             db()
             .conn.execute(
@@ -61,7 +53,7 @@ def register_oauth(app, db, settings):
             previous = (
                 db()
                 .conn.execute(
-                    "SELECT id, generation, label FROM connections WHERE id=? AND provider=? AND status != ?",
+                    "SELECT id, generation FROM connections WHERE id=? AND provider=? AND status != ?",
                     (previous_id, provider, "disconnected"),
                 )
                 .fetchone()
@@ -69,13 +61,11 @@ def register_oauth(app, db, settings):
             if not previous:
                 abort(404)
             generation = previous["generation"]
-            label = previous["label"]
         connection_id = str(uuid.uuid4())
         # Bound the signed cookie even when the user repeatedly abandons consent.
         for key in list(session):
             if key.startswith(("oauth_label_", "oauth_previous_", "oauth_client_")):
                 session.pop(key)
-        session["oauth_label_" + connection_id] = label
         session["oauth_previous_" + connection_id] = previous_id
         session["oauth_client_" + connection_id] = row[0]
         callback = (
@@ -138,10 +128,9 @@ def register_oauth(app, db, settings):
             )
         ):
             abort(400)
-        label = session.pop("oauth_label_" + row["connection_id"], None)
         previous_id = session.pop("oauth_previous_" + row["connection_id"], "")
         expected_client = session.pop("oauth_client_" + row["connection_id"], None)
-        if not label or request.args.get("error") or not request.args.get("code"):
+        if request.args.get("error") or not request.args.get("code"):
             flash("Authorization was not completed.", "error")
             return redirect(url_for("connections"), code=303)
         setting = c.execute(
@@ -201,6 +190,18 @@ def register_oauth(app, db, settings):
                             ) != session.get("_user_id"):
                                 raise ValueError("Session expired")
                             if previous_id:
+                                previous = c.execute(
+                                    "SELECT label FROM connections WHERE id=? AND provider=? AND generation=? AND status != ?",
+                                    (
+                                        previous_id,
+                                        provider,
+                                        row["connection_generation"],
+                                        "disconnected",
+                                    ),
+                                ).fetchone()
+                                if not previous:
+                                    raise ValueError("Connection changed")
+                                label = previous["label"]
                                 changed = c.execute(
                                     "UPDATE connections SET status=?,generation=generation+1 WHERE id=? AND provider=? AND generation=? AND status != ?",
                                     (
@@ -213,6 +214,21 @@ def register_oauth(app, db, settings):
                                 ).rowcount
                                 if not changed:
                                     raise ValueError("Connection changed")
+                            else:
+                                used = {
+                                    item["label"].casefold()
+                                    for item in c.execute(
+                                        "SELECT label FROM connections WHERE provider=? AND status != ?",
+                                        (provider, "disconnected"),
+                                    )
+                                }
+                                base = "Spotify" if provider == "spotify" else "Yoto"
+                                label = base
+                                if label.casefold() in used:
+                                    number = 2
+                                    while f"{base} {number}".casefold() in used:
+                                        number += 1
+                                    label = f"{base} {number}"
                             c.execute(
                                 "INSERT INTO connections(id,provider,label,generation,status,scopes,last_verified) VALUES(?,?,?,1,?,?,?)",
                                 (
@@ -257,7 +273,7 @@ def register_oauth(app, db, settings):
         ).fetchone()
         if not row:
             abort(404)
-        if request.form.get("confirm") != row["label"]:
+        if request.form.get("confirm") != "yes":
             abort(400)
         if time.time() - session.get("recent_auth", 0) > 300:
             flash("Confirm your password before disconnecting.", "error")

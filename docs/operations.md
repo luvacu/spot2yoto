@@ -4,7 +4,7 @@ Start with [the setup guide](../README.md). These notes describe the current imp
 
 ## Setup and access
 
-On a fresh installation, the first visitor to submit and confirm a valid passphrase at `/setup` becomes the sole administrator. Keep the default loopback binding and complete setup privately before enabling a remote proxy. Choose a passphrase of at least 14 characters and save the displayed recovery code. No setup file or code from container logs is required. Existing administrators remain in place on upgrade.
+On a fresh installation, the first visitor to submit and confirm a valid passphrase at `/setup` becomes the sole administrator. Keep the default loopback binding and complete setup privately before enabling a remote proxy. Choose and confirm a nonempty password and save the displayed recovery code. No setup file or code from container logs is required. Existing administrators remain in place on upgrade.
 
 If both password and recovery code are lost, create a private `setup/recover.txt` containing a fresh random base64url code encoding at least 32 bytes. Uncomment the optional `./setup:/setup:ro` web mount, grant UID/GID `10001:10001` read and directory traversal access, and recreate the web service. Enter the code and a new passphrase on the recovery page, save the replacement recovery code, then remove the file and mount. Recovery invalidates sessions and pending OAuth attempts.
 

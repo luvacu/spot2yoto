@@ -430,3 +430,70 @@ def test_localhost_redirect_disabled_for_https_and_proxy(tmp_path):
             app.test_client().get("/", base_url="http://localhost:8080").status_code
             == 400
         )
+
+
+def test_password_flows_accept_one_character_and_reject_empty_or_mismatch(tmp_path):
+    import re
+
+    from werkzeug.security import check_password_hash
+
+    from spot2yoto.state import StateDB
+
+    app, _ = make_app(tmp_path)
+    client = app.test_client()
+    assert b"minlength" not in client.get("/setup").data
+    for password, confirm in (("", ""), ("a", "b")):
+        response = client.post(
+            "/setup", data={"password": password, "password_confirm": confirm}
+        )
+        assert b'class="secret"' not in response.data
+        with StateDB(app.extensions["spot2yoto_settings"].db_path) as db:
+            assert db.conn.execute("SELECT COUNT(*) FROM admin").fetchone()[0] == 0
+    setup = client.post("/setup", data={"password": "a", "password_confirm": "a"})
+    recovery = (
+        re.search(rb'<code class="secret">([^<]+)</code>', setup.data).group(1).decode()
+    )
+    assert b"minlength" not in client.get("/settings/security").data
+    for password, confirm in (("", ""), ("b", "c")):
+        client.post(
+            "/settings/security",
+            data={
+                "action": "password",
+                "current_password": "a",
+                "password": password,
+                "password_confirm": confirm,
+            },
+        )
+        with StateDB(app.extensions["spot2yoto_settings"].db_path) as db:
+            assert check_password_hash(
+                db.conn.execute("SELECT password_hash FROM admin").fetchone()[0], "a"
+            )
+    changed = client.post(
+        "/settings/security",
+        data={
+            "action": "password",
+            "current_password": "a",
+            "password": "b",
+            "password_confirm": "b",
+        },
+    )
+    assert changed.status_code == 303
+    assert client.post("/login", data={"password": "b"}).status_code == 303
+    client.post("/logout")
+    assert b"minlength" not in client.get("/recover").data
+    for password, confirm in (("", ""), ("c", "d")):
+        failed = client.post(
+            "/recover",
+            data={
+                "recovery_code": recovery,
+                "password": password,
+                "password_confirm": confirm,
+            },
+        )
+        assert b'class="secret"' not in failed.data
+    recovered = client.post(
+        "/recover",
+        data={"recovery_code": recovery, "password": "c", "password_confirm": "c"},
+    )
+    assert b'class="secret"' in recovered.data
+    assert client.post("/login", data={"password": "c"}).status_code == 303

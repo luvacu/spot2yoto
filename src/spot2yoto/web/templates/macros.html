@@ -1,9 +1,8 @@
 {% macro csrf() -%}<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">{%- endmacro %}
 {% macro badge(value) -%}<span class="badge {{ value }}">{{ value|replace('_',' ')|capitalize }}</span>{%- endmacro %}
 {% macro passwords() %}
-<label>New password<input required type="password" name="password" minlength="14" maxlength="1024" autocomplete="new-password"></label>
-<small>Use at least 14 characters.</small>
-<label>Repeat password<input required type="password" name="password_confirm" minlength="14" maxlength="1024" autocomplete="new-password"></label>
+<label>New password<input required type="password" name="password" maxlength="1024" autocomplete="new-password"></label>
+<label>Repeat password<input required type="password" name="password_confirm" maxlength="1024" autocomplete="new-password"></label>
 {% endmacro %}
 {% macro actions(account='',card='') %}
 <form class="actions" action="/runs" method="post">{{ csrf() }}

@@ -53,13 +53,9 @@ def _new_recovery():
 
 def _password():
     value = request.form.get("password", "")
-    if (
-        len(value) < 14
-        or len(value) > 1024
-        or value != request.form.get("password_confirm")
-    ):
+    if not value or len(value) > 1024 or value != request.form.get("password_confirm"):
         raise ValueError(
-            "Use a passphrase of at least 14 characters and repeat it exactly."
+            "Enter a password of up to 1024 characters and repeat it exactly."
         )
     return value
 

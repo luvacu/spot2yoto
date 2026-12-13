@@ -239,3 +239,129 @@ def test_provider_http_boundaries(peer, tmp_path, monkeypatch, caplog):
         "fake-signature-secret",
     ):
         assert secret not in logs
+
+
+def test_pinned_https_verifies_original_hostname_and_sni(tmp_path, monkeypatch):
+    """Use a real TLS handshake with an ephemeral CA and a loopback-only server."""
+    import ssl
+    import subprocess
+
+    import httpx
+
+    from spot2yoto import yoto_client
+
+    ca_key, ca_cert = tmp_path / "ca.key", tmp_path / "ca.pem"
+    key, csr, cert = (
+        tmp_path / "server.key",
+        tmp_path / "server.csr",
+        tmp_path / "server.pem",
+    )
+    extension = tmp_path / "san.cnf"
+    extension.write_text(
+        "subjectAltName=DNS:bucket.amazonaws.com\nbasicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\n"
+    )
+    commands = [
+        [
+            "openssl",
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-keyout",
+            str(ca_key),
+            "-out",
+            str(ca_cert),
+            "-subj",
+            "/CN=Fixture CA",
+            "-days",
+            "1",
+            "-addext",
+            "basicConstraints=critical,CA:TRUE",
+            "-addext",
+            "keyUsage=critical,keyCertSign,cRLSign",
+        ],
+        [
+            "openssl",
+            "req",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-keyout",
+            str(key),
+            "-out",
+            str(csr),
+            "-subj",
+            "/CN=bucket.amazonaws.com",
+        ],
+        [
+            "openssl",
+            "x509",
+            "-req",
+            "-in",
+            str(csr),
+            "-CA",
+            str(ca_cert),
+            "-CAkey",
+            str(ca_key),
+            "-CAcreateserial",
+            "-out",
+            str(cert),
+            "-days",
+            "1",
+            "-extfile",
+            str(extension),
+        ],
+    ]
+    for command in commands:
+        subprocess.run(
+            command, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+        )
+    observed = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_args):
+            pass
+
+        def do_PUT(self):
+            observed.append(self.headers.get("Host"))
+            self.rfile.read(int(self.headers["Content-Length"]))
+            self.send_response(200)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server_tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    server_tls.load_cert_chain(cert, key)
+    names = []
+    server_tls.set_servername_callback(lambda sock, name, ctx: names.append(name))
+    server.socket = server_tls.wrap_socket(server.socket, server_side=True)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    real_client = httpx.Client
+    trusted = ssl.create_default_context(cafile=str(ca_cert))
+    client = YotoClient(lambda force: "token")
+    monkeypatch.setattr(
+        yoto_client.httpx,
+        "Client",
+        lambda **kwargs: real_client(verify=trusted, **kwargs),
+    )
+
+    def destination(url, allowed):
+        parsed = urlsplit(url)
+        return f"https://127.0.0.1:{server.server_port}{parsed.path}", parsed.hostname
+
+    monkeypatch.setattr(yoto_client, "_validate_media_url", destination)
+    audio = tmp_path / "audio.mp3"
+    audio.write_bytes(b"audio")
+    try:
+        client.upload_file("https://bucket.amazonaws.com/upload", audio)
+        with pytest.raises(httpx.ConnectError):
+            client.upload_file("https://wrong.amazonaws.com/upload", audio)
+        assert observed == ["bucket.amazonaws.com"]
+        assert names == ["bucket.amazonaws.com", "wrong.amazonaws.com"]
+    finally:
+        client.close()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)

@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 
 from spot2yoto.contracts import CardResult
 from spot2yoto.download import RECIPE, clean_abandoned, download_track
-from spot2yoto.exceptions import DownloadError, SpotifyError, YotoAPIError
+from spot2yoto.exceptions import AuthError, DownloadError, SpotifyError, YotoAPIError
 from spot2yoto.manifest import (
     MANIFEST_VERSION,
     remote_fingerprint,
@@ -162,6 +162,8 @@ def _restore(db, request, account_id, card, yoto, stop_requested):
                 or media.format != track.get("format")
             ):
                 raise ValueError
+        except AuthError:
+            raise
         except Exception:  # noqa: BLE001 - fail closed across provider boundaries
             return CardResult(
                 account_id,
@@ -605,7 +607,7 @@ def sync_account(db, request, reporter, stop_requested, account_id, sp, yoto, se
             except InterruptedError:
                 results.append(result("blocked", "interrupted", diff=diff))
                 continue
-            except (sqlite3.Error, YotoAPIError):
+            except (sqlite3.Error, AuthError, YotoAPIError):
                 raise
             except Exception:  # noqa: BLE001 - fail closed across provider boundaries
                 results.append(result("blocked", "upload_failed", diff=diff))
@@ -713,20 +715,35 @@ def sync_account(db, request, reporter, stop_requested, account_id, sp, yoto, se
                 )
                 results.append(result("failed", "rate_limited"))
             else:
+                code = {401: "auth_required", 403: "permission_denied"}.get(
+                    getattr(exc, "status_code", None)
+                )
                 results.append(
                     result(
                         "failed",
-                        "download_failed"
-                        if isinstance(exc, DownloadError)
-                        else "source_incomplete",
+                        code
+                        or (
+                            "download_failed"
+                            if isinstance(exc, DownloadError)
+                            else "source_incomplete"
+                        ),
                     )
                 )
+        except AuthError:
+            results.append(result("failed", "auth_required"))
         except YotoAPIError as exc:
             if exc.status_code == 429:
                 db.set_cooldown("yoto", getattr(exc, "retry_at", int(time.time()) + 60))
                 results.append(result("failed", "rate_limited"))
             else:
-                results.append(result("failed", "upload_failed"))
+                results.append(
+                    result(
+                        "failed",
+                        {401: "auth_required", 403: "permission_denied"}.get(
+                            exc.status_code, "upload_failed"
+                        ),
+                    )
+                )
         except Exception:  # noqa: BLE001 - fail closed across provider boundaries
             results.append(result("failed", "internal_error"))
     return results

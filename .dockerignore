@@ -1,0 +1,17 @@
+**
+!pyproject.toml
+!uv.lock
+!README.md
+!LICENSE
+!src/
+!src/spot2yoto/
+!src/spot2yoto/**/*.py
+!src/spot2yoto/web/templates/**/*.html
+!src/spot2yoto/web/static/**/*.css
+!src/spot2yoto/web/static/**/*.js
+!tests/
+!tests/**/*.py
+**/_version.py
+
+!third_party_notices/
+!third_party_notices/*.txt

@@ -1,55 +1,173 @@
-name: Release
-
+name: Candidate and release promotion
 on:
-  push:
-    tags: ["v*"]
-
+  workflow_dispatch:
+    inputs:
+      publish_version:
+        description: Publish the verified immutable version tag
+        type: boolean
+        default: false
 permissions:
   contents: read
-  packages: write
-
+concurrency:
+  group: release-promotion
+  cancel-in-progress: false
 jobs:
-  docker:
+  preflight:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Run offline tests and lint before publishing a candidate
+        run: |
+          docker build --target test -t spot2yoto-release-test .
+          docker run --rm --network none spot2yoto-release-test
+          docker run --rm --network none spot2yoto-release-test ruff check --no-cache src tests
+          docker compose config --quiet
+      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
+      - name: Build preflight images
+        run: |
+          for platform in amd64 arm64; do
+            docker buildx build --platform "linux/$platform" --target runtime --output "type=docker,dest=/tmp/preflight-$platform.tar" .
+          done
+      - uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1
+        with:
+          input: /tmp/preflight-amd64.tar
+          scanners: vuln,secret
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: '1'
+      - uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1
+        with:
+          input: /tmp/preflight-arm64.tar
+          scanners: vuln,secret
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: '1'
+  candidate:
+    needs: preflight
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    environment: release-candidate
+    outputs:
+      image: ${{ steps.names.outputs.image }}
+      version: ${{ steps.names.outputs.version }}
+      digest: ${{ steps.build.outputs.digest }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           fetch-depth: 0
-
-      - uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - uses: docker/metadata-action@v5
-        id: meta
-        with:
-          images: ghcr.io/${{ github.repository }}
-          tags: |
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=raw,value=latest
-
-      - uses: docker/setup-qemu-action@v3
-
-      - uses: docker/setup-buildx-action@v3
-
-      - name: Extract metadata
-        id: vars
+          persist-credentials: false
+      - name: Require tag commit on main
+        run: git merge-base --is-ancestor HEAD origin/main
+      - id: names
+        env:
+          REPOSITORY: ${{ vars.DOCKERHUB_REPOSITORY }}
+          TAG: ${{ github.ref_name }}
         run: |
-          echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
-          echo "python=$(cat .python-version)" >> "$GITHUB_OUTPUT"
-
-      - uses: docker/build-push-action@v6
+          python scripts/release_names.py >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Reject an existing version before candidate publication
+        env:
+          HUB_USERNAME: ${{ vars.DOCKERHUB_USERNAME }}
+          HUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          HUB_REPOSITORY: ${{ vars.DOCKERHUB_REPOSITORY }}
+          HUB_VERSION: ${{ steps.names.outputs.version }}
+        run: python scripts/check_hub_tag.py
+      - name: Build candidate with SBOM and provenance
+        id: build
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8
         with:
           context: .
+          target: runtime
           platforms: linux/amd64,linux/arm64
           push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
+          tags: ${{ steps.names.outputs.image }}:candidate-${{ github.sha }}
+          provenance: mode=max
+          sbom: true
+          labels: |
+            org.opencontainers.image.version=${{ steps.names.outputs.version }}
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.licenses=MIT
           build-args: |
-            PYTHON_VERSION=${{ steps.vars.outputs.python }}
-            SETUPTOOLS_SCM_PRETEND_VERSION=${{ steps.vars.outputs.version }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+            SETUPTOOLS_SCM_PRETEND_VERSION=${{ steps.names.outputs.version }}
+      - name: Inspect immutable candidate index
+        env:
+          IMAGE: ${{ steps.names.outputs.image }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          docker buildx imagetools inspect --raw "$IMAGE@$DIGEST" > /tmp/index.json
+          python scripts/verify_release_index.py /tmp/index.json
+  scan:
+    needs: candidate
+    runs-on: ubuntu-latest
+    environment: release-candidate
+    strategy:
+      matrix:
+        platform: [linux/amd64, linux/arm64]
+    steps:
+      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Pull exact candidate platform
+        env:
+          IMAGE: ${{ needs.candidate.outputs.image }}
+          DIGEST: ${{ needs.candidate.outputs.digest }}
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          docker pull --platform "$PLATFORM" "$IMAGE@$DIGEST"
+          docker image save "$IMAGE@$DIGEST" -o /tmp/candidate.tar
+          docker run --rm --network none --platform "$PLATFORM" --entrypoint sh "$IMAGE@$DIGEST" -c 'ffmpeg -version >/dev/null && ffprobe -version >/dev/null && deno --version >/dev/null && yt-dlp --version >/dev/null && python -c "from importlib.resources import files; p=files(\"spot2yoto.web\"); assert p.joinpath(\"templates/overview.html\").is_file(); assert p.joinpath(\"static\").is_dir()"'
+      - uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1
+        with:
+          input: /tmp/candidate.tar
+          scanners: vuln,secret
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: '1'
+  promote:
+    needs: [candidate, scan]
+    if: inputs.publish_version == true
+    runs-on: ubuntu-latest
+    environment: release
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Promote verified index without overwriting a version
+        env:
+          IMAGE: ${{ needs.candidate.outputs.image }}
+          VERSION: ${{ needs.candidate.outputs.version }}
+          DIGEST: ${{ needs.candidate.outputs.digest }}
+          HUB_USERNAME: ${{ vars.DOCKERHUB_USERNAME }}
+          HUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          HUB_REPOSITORY: ${{ vars.DOCKERHUB_REPOSITORY }}
+          HUB_VERSION: ${{ needs.candidate.outputs.version }}
+        run: |
+          python scripts/check_hub_tag.py
+          docker buildx imagetools create --tag "$IMAGE:$VERSION" "$IMAGE@$DIGEST"
+          ACTUAL=$(docker buildx imagetools inspect "$IMAGE:$VERSION" --format '{{json .Manifest}}' | python -c 'import json,sys; print(json.load(sys.stdin)["digest"])')
+          test "$ACTUAL" = "$DIGEST"
+          python scripts/render_release.py --image "$IMAGE:$VERSION@$DIGEST" --output release/docker-compose.yml
+          docker compose -f release/docker-compose.yml config --quiet
+          cd release
+          sha256sum docker-compose.yml > docker-compose.yml.sha256
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: release-compose
+          path: release/
+          if-no-files-found: error

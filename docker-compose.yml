@@ -1,0 +1,68 @@
+# Release downloads replace the local image with a verified Docker Hub digest.
+x-common: &common
+  image: spot2yoto:local
+  user: "10001:10001"
+  restart: unless-stopped
+  init: true
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  tmpfs:
+    - /tmp:rw,noexec,nosuid,nodev,size=128m,mode=1777
+  pids_limit: 192
+  stop_grace_period: 60s
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "3"
+
+services:
+  web:
+    <<: *common
+    mem_limit: 512m
+    environment:
+      # For NAS access set your exact HTTPS reverse proxy origin and "true".
+      PUBLIC_BASE_URL: "http://127.0.0.1:8080"
+      TRUSTED_PROXY: "false"
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - data:/data
+      - credentials:/credentials
+      - web-private:/web-private
+      - ./setup:/setup:ro
+      # - ./legacy:/legacy:ro
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - >-
+          import os, urllib.request as u, urllib.parse as p;
+          host = p.urlsplit(os.environ['PUBLIC_BASE_URL']).netloc;
+          u.urlopen(u.Request('http://127.0.0.1:8080/health/ready', headers={'Host':host}), timeout=4).close()
+      interval: 30s
+      timeout: 8s
+      start_period: 20s
+      retries: 3
+  worker:
+    <<: *common
+    mem_limit: 1536m
+    command: ["python", "-m", "spot2yoto.worker"]
+    volumes:
+      - data:/data
+      - credentials:/credentials
+      - cache:/cache
+    healthcheck:
+      test: ["CMD", "python", "-m", "spot2yoto.worker", "--healthcheck"]
+      interval: 30s
+      timeout: 8s
+      start_period: 20s
+      retries: 3
+
+volumes:
+  data:
+  credentials:
+  web-private:
+  cache:

@@ -15,7 +15,6 @@ def test_refresh_retains_omitted_refresh_token(tmp_path, monkeypatch):
             "data_dir",
             "credentials_dir",
             "web_private_dir",
-            "setup_dir",
             "legacy_dir",
             "cache_dir",
         )
@@ -73,7 +72,6 @@ def test_concurrent_expired_refresh_runs_once(tmp_path, monkeypatch):
             "data_dir",
             "credentials_dir",
             "web_private_dir",
-            "setup_dir",
             "legacy_dir",
             "cache_dir",
         )
@@ -147,7 +145,6 @@ def test_rate_limit_is_persisted_without_leaking_body(tmp_path, monkeypatch):
             "data_dir",
             "credentials_dir",
             "web_private_dir",
-            "setup_dir",
             "legacy_dir",
             "cache_dir",
         )
@@ -205,7 +202,6 @@ def test_reconcile_removes_interrupted_and_disconnected_files(tmp_path):
             "data_dir",
             "credentials_dir",
             "web_private_dir",
-            "setup_dir",
             "legacy_dir",
             "cache_dir",
         )

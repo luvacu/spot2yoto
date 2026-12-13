@@ -17,7 +17,6 @@ class Settings:
     data_dir: Path = Path("/data")
     credentials_dir: Path = Path("/credentials")
     web_private_dir: Path = Path("/web-private")
-    setup_dir: Path = Path("/setup")
     legacy_dir: Path = Path("/legacy")
     cache_dir: Path = Path("/cache")
     public_base_url: str = "http://127.0.0.1:8080"
@@ -67,7 +66,6 @@ class Settings:
             "data_dir",
             "credentials_dir",
             "web_private_dir",
-            "setup_dir",
             "legacy_dir",
             "cache_dir",
         ):

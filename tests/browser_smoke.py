@@ -75,10 +75,9 @@ def exercise(project: Path):
             page.get_by_label("New password").fill(password)
             page.get_by_label("Repeat password").fill(password)
             page.get_by_role("button", name="Create administrator").click()
-            expect(page.locator("code.secret")).to_have_count(1)
-            recovery_code = page.locator("code.secret").inner_text()
+            expect(page).to_have_url(origin + "/")
             assert context.request.get(origin + "/setup").status == 404
-            page.get_by_text("Continue").click()
+            assert context.request.get(origin + "/recover").status == 404
             expect(page.locator("h1")).to_have_text("Overview")
             expect(page.locator("[data-heartbeat]")).to_have_text("Online")
             if os.environ.get("SMOKE_SCREENSHOT"):
@@ -174,20 +173,8 @@ def exercise(project: Path):
             expect(page.get_by_label("Interval in hours")).to_have_value("7")
             page.get_by_role("button", name="Sign out").click()
             expect(page.locator("h1")).to_have_text("Sign in")
+            assert page.get_by_role("link", name="Recover access").count() == 0
             page.get_by_label("Password", exact=True).fill(password)
-            page.get_by_role("button", name="Sign in").click()
-            expect(page.locator("h1")).to_have_text("Overview")
-            page.get_by_role("button", name="Sign out").click()
-            expect(page.locator("h1")).to_have_text("Sign in")
-            page.get_by_role("link", name="Recover access").click()
-            page.get_by_label("Recovery code").fill(recovery_code)
-            new_password = secrets.token_urlsafe(24)
-            page.get_by_label("New password").fill(new_password)
-            page.get_by_label("Repeat password").fill(new_password)
-            page.get_by_role("button", name="Reset password").click()
-            expect(page.locator("code.secret")).to_have_count(1)
-            page.get_by_text("Continue").click()
-            page.get_by_label("Password", exact=True).fill(new_password)
             page.get_by_role("button", name="Sign in").click()
             expect(page.locator("h1")).to_have_text("Overview")
             assert not errors, errors

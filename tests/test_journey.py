@@ -51,7 +51,7 @@ def test_browser_worker_reference_journey(tmp_path, monkeypatch):
                 "password_confirm": "long correct passphrase",
             },
         ).status_code
-        == 200
+        == 303
     )
 
     # Setup is one-use and the existing password survives app recreation.

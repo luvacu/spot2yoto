@@ -17,7 +17,6 @@ def settings_for(tmp_path):
             "data_dir",
             "credentials_dir",
             "web_private_dir",
-            "setup_dir",
             "legacy_dir",
             "cache_dir",
         )

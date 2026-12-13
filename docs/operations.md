@@ -4,13 +4,13 @@ Start with [the setup guide](../README.md). These notes describe the current imp
 
 ## Setup and access
 
-On a fresh installation, the first visitor to submit and confirm a valid passphrase at `/setup` becomes the sole administrator. Keep the default loopback binding and complete setup privately before enabling a remote proxy. Choose and confirm a nonempty password and save the displayed recovery code. No setup file or code from container logs is required. Existing administrators remain in place on upgrade.
+On a fresh installation, the first visitor to submit and confirm a valid passphrase at `/setup` becomes the sole administrator. Keep the default loopback binding and complete setup privately before enabling a remote proxy. Choose and confirm a nonempty password to sign in and open the overview. No setup file or code from container logs is required. Existing administrators remain in place on upgrade.
 
-If both password and recovery code are lost, create a private `setup/recover.txt` containing a fresh random base64url code encoding at least 32 bytes. Uncomment the optional `./setup:/setup:ro` web mount, grant UID/GID `10001:10001` read and directory traversal access, and recreate the web service. Enter the code and a new passphrase on the recovery page, save the replacement recovery code, then remove the file and mount. Recovery invalidates sessions and pending OAuth attempts.
+Change the administrator password in **Security** using the current password. There is no password reset or recovery route, file or code. Previously issued recovery codes are no longer accepted. Store the password securely.
 
 For remote access, configure an HTTPS reverse proxy with the exact `PUBLIC_BASE_URL`. The default `127.0.0.1` binding only reaches the host itself. With `TRUSTED_PROXY=true`, one forwarded hop is trusted, so the proxy must overwrite forwarded headers and direct access to the upstream port must be blocked. Do not log callback query strings. In a Synology project, verify the host firewall, proxy reachability and file permissions yourself. No DSM version or device is certified here.
 
-The web process uses `data`, `credentials` and `web-private`. The read-only setup mount is optional and used only for owner emergency recovery. The worker uses `data`, `credentials` and `cache`. Protect them from other users. Both processes can access tokens. The data volume must provide reliable local POSIX locks. A process health check and heartbeat are separate from a successful provider operation.
+The web process uses `data`, `credentials` and `web-private`. The worker uses `data`, `credentials` and `cache`. Protect them from other users. Both processes can access tokens. The data volume must provide reliable local POSIX locks. A process health check and heartbeat are separate from a successful provider operation.
 
 ## Troubleshooting
 

@@ -22,7 +22,7 @@ from werkzeug.security import check_password_hash, generate_password_hash
 from spot2yoto.contracts import RunRequest
 from spot2yoto.locks import FileLock, LockBusy
 
-from . import _digest, _new_recovery, _password
+from . import _password
 
 
 def register_routes(app, db, settings, limiter, global_auth_limit):
@@ -93,14 +93,6 @@ def register_routes(app, db, settings, limiter, global_auth_limit):
                         return redirect(url_for("login"), code=303)
                     except ValueError as exc:
                         flash(str(exc), "error")
-                elif action == "recovery":
-                    recovery = _new_recovery()
-                    c.execute(
-                        "UPDATE admin SET recovery_digest=? WHERE id=1",
-                        (_digest(recovery),),
-                    )
-                    c.commit()
-                    return render_template("recovery_code.html", recovery_code=recovery)
                 elif action == "reauthenticate":
                     flash("Authentication confirmed.")
                 else:

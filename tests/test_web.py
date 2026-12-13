@@ -1,7 +1,5 @@
 """Offline checks for browser bootstrap and session controls."""
 
-import secrets
-
 from spot2yoto.config import Settings
 from spot2yoto.web import create_app
 
@@ -13,7 +11,6 @@ def make_app(tmp_path):
             "data_dir",
             "credentials_dir",
             "web_private_dir",
-            "setup_dir",
             "legacy_dir",
             "cache_dir",
         )
@@ -28,8 +25,7 @@ def make_app(tmp_path):
 
 
 def test_setup_once_and_private_session(tmp_path):
-    app, paths = make_app(tmp_path)
-    paths["setup_dir"].rmdir()
+    app, _ = make_app(tmp_path)
     client = app.test_client()
     assert client.get("/").status_code == 302
     bad = client.post(
@@ -51,7 +47,7 @@ def test_setup_once_and_private_session(tmp_path):
             "password_confirm": "long correct passphrase",
         },
     )
-    assert response.status_code == 200
+    assert response.status_code == 303 and response.location.endswith("/")
     assert client.get("/setup").status_code == 404
     assert client.post("/logout").status_code == 303
     assert client.get("/status").status_code == 401
@@ -69,74 +65,47 @@ def test_setup_once_and_private_session(tmp_path):
     )
 
 
-def test_recovery_file_cannot_reuse_legacy_claim(tmp_path):
+def test_existing_admin_is_preserved_and_recovery_unavailable(tmp_path):
+    from werkzeug.security import generate_password_hash
+
     from spot2yoto.state import StateDB
-    from spot2yoto.web import _digest
 
-    app, paths = make_app(tmp_path)
-    client = app.test_client()
-    password = {
-        "password": "long correct passphrase",
-        "password_confirm": "long correct passphrase",
-    }
-    assert client.post("/setup", data=password).status_code == 200
-    code = secrets.token_urlsafe(32)
-    (paths["setup_dir"] / "recover.txt").write_text(code)
+    app, _ = make_app(tmp_path)
     with StateDB(app.extensions["spot2yoto_settings"].db_path) as db:
-        db.conn.execute("UPDATE admin SET claim_digest=? WHERE id=1", (_digest(code),))
-    client.post("/logout")
-    client.post(
-        "/recover",
-        data={
-            "recovery_code": code,
-            "password": "new correct passphrase",
-            "password_confirm": "new correct passphrase",
-        },
-    )
-    assert (
-        client.post("/login", data={"password": "new correct passphrase"}).status_code
-        == 200
-    )
-    assert (
-        client.post("/login", data={"password": "long correct passphrase"}).status_code
-        == 303
-    )
-
-
-def test_recovery_code_and_optional_recovery_file(tmp_path):
-    import re
-
-    app, paths = make_app(tmp_path)
+        db.conn.execute(
+            "INSERT INTO admin VALUES(1,?,?,1,?)",
+            (generate_password_hash("existing"), "legacy-recovery", "legacy-claim"),
+        )
     client = app.test_client()
-    first = client.post(
-        "/setup",
-        data={
-            "password": "long correct passphrase",
-            "password_confirm": "long correct passphrase",
-        },
-    )
-    recovery_code = (
-        re.search(rb'<code class="secret">([^<]+)</code>', first.data).group(1).decode()
-    )
-    client.post("/logout")
-    new = {
-        "recovery_code": recovery_code,
-        "password": "new correct passphrase",
-        "password_confirm": "new correct passphrase",
-    }
-    assert b'class="secret"' in client.post("/recover", data=new).data
-    assert b"Recovery could not be completed" in client.post("/recover", data=new).data
-    file_code = secrets.token_urlsafe(32)
-    (paths["setup_dir"] / "recover.txt").write_text(file_code)
-    newer = {
-        "recovery_code": file_code,
-        "password": "another correct passphrase",
-        "password_confirm": "another correct passphrase",
-    }
-    assert b'class="secret"' in client.post("/recover", data=newer).data
+    assert client.get("/setup").status_code == 404
     assert (
-        b"Recovery could not be completed" in client.post("/recover", data=newer).data
+        client.post(
+            "/setup", data={"password": "new", "password_confirm": "new"}
+        ).status_code
+        == 404
     )
+    assert client.get("/recover").status_code == 404
+    assert (
+        client.post(
+            "/recover",
+            data={
+                "recovery_code": "legacy-recovery",
+                "password": "new",
+                "password_confirm": "new",
+            },
+        ).status_code
+        == 404
+    )
+    assert client.post("/login", data={"password": "existing"}).status_code == 303
+    assert b"recovery" not in client.get("/settings/security").data.lower()
+    with StateDB(app.extensions["spot2yoto_settings"].db_path) as db:
+        row = db.conn.execute(
+            "SELECT recovery_digest, claim_digest FROM admin"
+        ).fetchone()
+        assert (row["recovery_digest"], row["claim_digest"]) == (
+            "legacy-recovery",
+            "legacy-claim",
+        )
 
 
 def test_concurrent_setup_creates_one_admin(tmp_path):
@@ -160,12 +129,16 @@ def test_concurrent_setup_creates_one_admin(tmp_path):
     passwords = ["first long passphrase", "second long passphrase"]
     with ThreadPoolExecutor(max_workers=2) as pool:
         statuses = list(pool.map(create, passwords))
-    assert sorted(statuses) == [200, 404]
+    assert sorted(statuses) == [303, 404]
     with StateDB(app.extensions["spot2yoto_settings"].db_path) as db:
         rows = db.conn.execute(
-            "SELECT password_hash, claim_digest FROM admin"
+            "SELECT password_hash, recovery_digest, claim_digest FROM admin"
         ).fetchall()
-        assert len(rows) == 1 and rows[0]["claim_digest"] == ""
+        assert (
+            len(rows) == 1
+            and rows[0]["claim_digest"] == ""
+            and rows[0]["recovery_digest"] == ""
+        )
         assert (
             sum(
                 check_password_hash(rows[0]["password_hash"], value)
@@ -297,7 +270,6 @@ def test_https_proxy_csrf_host_origin_and_session_expiry(tmp_path):
             "data_dir",
             "credentials_dir",
             "web_private_dir",
-            "setup_dir",
             "legacy_dir",
             "cache_dir",
         )
@@ -339,7 +311,7 @@ def test_https_proxy_csrf_host_origin_and_session_expiry(tmp_path):
     result = client.post(
         "/setup", data=data, headers={**headers, "Origin": "https://music.example.test"}
     )
-    assert result.status_code == 200
+    assert result.status_code == 303
     assert "Secure" in result.headers["Set-Cookie"]
     assert (
         client.get(
@@ -417,7 +389,6 @@ def test_localhost_redirect_disabled_for_https_and_proxy(tmp_path):
                 "data_dir",
                 "credentials_dir",
                 "web_private_dir",
-                "setup_dir",
                 "legacy_dir",
                 "cache_dir",
             )
@@ -433,8 +404,6 @@ def test_localhost_redirect_disabled_for_https_and_proxy(tmp_path):
 
 
 def test_password_flows_accept_one_character_and_reject_empty_or_mismatch(tmp_path):
-    import re
-
     from werkzeug.security import check_password_hash
 
     from spot2yoto.state import StateDB
@@ -446,13 +415,15 @@ def test_password_flows_accept_one_character_and_reject_empty_or_mismatch(tmp_pa
         response = client.post(
             "/setup", data={"password": password, "password_confirm": confirm}
         )
-        assert b'class="secret"' not in response.data
+        assert response.status_code == 200
+        assert (
+            b"Enter a password of up to 1024 characters and repeat it exactly."
+            in response.data
+        )
         with StateDB(app.extensions["spot2yoto_settings"].db_path) as db:
             assert db.conn.execute("SELECT COUNT(*) FROM admin").fetchone()[0] == 0
     setup = client.post("/setup", data={"password": "a", "password_confirm": "a"})
-    recovery = (
-        re.search(rb'<code class="secret">([^<]+)</code>', setup.data).group(1).decode()
-    )
+    assert setup.status_code == 303 and setup.location.endswith("/")
     assert b"minlength" not in client.get("/settings/security").data
     for password, confirm in (("", ""), ("b", "c")):
         client.post(
@@ -480,20 +451,4 @@ def test_password_flows_accept_one_character_and_reject_empty_or_mismatch(tmp_pa
     assert changed.status_code == 303
     assert client.post("/login", data={"password": "b"}).status_code == 303
     client.post("/logout")
-    assert b"minlength" not in client.get("/recover").data
-    for password, confirm in (("", ""), ("c", "d")):
-        failed = client.post(
-            "/recover",
-            data={
-                "recovery_code": recovery,
-                "password": password,
-                "password_confirm": confirm,
-            },
-        )
-        assert b'class="secret"' not in failed.data
-    recovered = client.post(
-        "/recover",
-        data={"recovery_code": recovery, "password": "c", "password_confirm": "c"},
-    )
-    assert b'class="secret"' in recovered.data
-    assert client.post("/login", data={"password": "c"}).status_code == 303
+    assert client.get("/recover").status_code == 404

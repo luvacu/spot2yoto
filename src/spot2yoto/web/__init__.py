@@ -2,17 +2,13 @@
 
 from __future__ import annotations
 
-import base64
-import hashlib
 import hmac
 import os
-import re
 import secrets
 import sqlite3
 import stat
 import time
 from datetime import timedelta
-from pathlib import Path
 from urllib.parse import urlsplit
 
 from flask import (
@@ -43,14 +39,6 @@ from spot2yoto.config import Settings
 from spot2yoto.state import StateDB
 
 
-def _digest(value):
-    return hashlib.sha256(value.encode()).hexdigest()
-
-
-def _new_recovery():
-    return secrets.token_urlsafe(32)
-
-
 def _password():
     value = request.form.get("password", "")
     if not value or len(value) > 1024 or value != request.form.get("password_confirm"):
@@ -58,26 +46,6 @@ def _password():
             "Enter a password of up to 1024 characters and repeat it exactly."
         )
     return value
-
-
-def _read_code(path: Path):
-    try:
-        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0))
-        with os.fdopen(fd) as stream:
-            info = os.fstat(fd)
-            if not stat.S_ISREG(info.st_mode) or info.st_size > 1024:
-                return None
-            value = stream.read(1025).strip()
-        raw = base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
-        if (
-            len(raw) < 32
-            or len(set(raw)) < 12
-            or not re.fullmatch(r"[A-Za-z0-9_-]+", value)
-        ):
-            return None
-        return value
-    except (OSError, ValueError, UnicodeError):
-        return None
 
 
 def _key(directory):
@@ -272,7 +240,6 @@ def create_app(settings=None):
             try:
                 password = _password()
                 password_hash = generate_password_hash(password, method="scrypt")
-                recovery = _new_recovery()
                 conn = db().conn
                 conn.execute("BEGIN IMMEDIATE")
                 if conn.execute("SELECT 1 FROM admin WHERE id=1").fetchone():
@@ -280,7 +247,7 @@ def create_app(settings=None):
                     abort(404)
                 conn.execute(
                     "INSERT INTO admin(id,password_hash,recovery_digest,session_generation,claim_digest) VALUES(1,?,?,1,?)",
-                    (password_hash, _digest(recovery), ""),
+                    (password_hash, "", ""),
                 )
                 conn.commit()
             except ValueError as exc:
@@ -294,7 +261,7 @@ def create_app(settings=None):
                 login_user(Admin(1))
                 session.permanent = True
                 session["recent_auth"] = int(time.time())
-                return render_template("recovery_code.html", recovery_code=recovery)
+                return redirect(url_for("overview"), code=303)
         return render_template("setup.html")
 
     @app.route("/login", methods=["GET", "POST"])
@@ -332,60 +299,6 @@ def create_app(settings=None):
         logout_user()
         session.clear()
         return redirect(url_for("login"), code=303)
-
-    @app.route("/recover", methods=["GET", "POST"])
-    @limiter.limit("5 per minute; 20 per hour")
-    @global_auth_limit
-    def recover():
-        if request.method == "POST":
-            try:
-                password = _password()
-                supplied = request.form.get("recovery_code", "")
-                conn = db().conn
-                conn.execute("BEGIN IMMEDIATE")
-                row = conn.execute(
-                    "SELECT recovery_digest, claim_digest FROM admin WHERE id=1"
-                ).fetchone()
-                file_code = _read_code(settings.setup_dir / "recover.txt")
-                digest = _digest(supplied)
-                valid = row and hmac.compare_digest(digest, row["recovery_digest"])
-                if (
-                    not valid
-                    and row
-                    and file_code
-                    and not hmac.compare_digest(digest, row["claim_digest"])
-                    and hmac.compare_digest(_digest(file_code), digest)
-                ):
-                    used = conn.execute(
-                        "SELECT 1 FROM consumed_recovery_files WHERE digest=?",
-                        (digest,),
-                    ).fetchone()
-                    valid = not used
-                    if valid:
-                        conn.execute(
-                            "INSERT INTO consumed_recovery_files(digest) VALUES(?)",
-                            (digest,),
-                        )
-                if not valid:
-                    conn.rollback()
-                    flash("Recovery could not be completed.", "error")
-                else:
-                    recovery = _new_recovery()
-                    conn.execute(
-                        "UPDATE admin SET password_hash=?, recovery_digest=?, session_generation=session_generation+1 WHERE id=1",
-                        (
-                            generate_password_hash(password, method="scrypt"),
-                            _digest(recovery),
-                        ),
-                    )
-                    conn.execute("DELETE FROM oauth_attempts")
-                    conn.commit()
-                    session.clear()
-                    return render_template("recovery_code.html", recovery_code=recovery)
-            except ValueError as exc:
-                db().conn.rollback()
-                flash(str(exc), "error")
-        return render_template("recover.html")
 
     @app.errorhandler(400)
     @app.errorhandler(403)

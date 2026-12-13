@@ -169,7 +169,7 @@ def test_provider_http_boundaries(peer, tmp_path, monkeypatch, caplog):
                 "password_confirm": "long correct passphrase",
             },
         ).status_code
-        == 200
+        == 303
     )
     assert (
         browser.post(

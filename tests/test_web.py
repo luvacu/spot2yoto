@@ -318,3 +318,51 @@ def test_invalid_setup_file_is_rejected(tmp_path):
     )
     assert result.status_code == 200
     assert b"Setup could not be completed" in result.data
+
+
+def test_localhost_redirect_is_narrow_and_canonical(tmp_path):
+    app, _ = make_app(tmp_path)
+    client = app.test_client()
+    for method in ("GET", "HEAD"):
+        response = client.open(
+            "/?secret=discard", method=method, base_url="http://localhost:8080"
+        )
+        assert response.status_code == 302
+        assert response.headers["Location"] == "http://127.0.0.1:8080/"
+    for path in ("/setup", "/oauth/yoto/callback", "/health/ready"):
+        assert client.get(path, base_url="http://localhost:8080").status_code == 400
+    assert client.post("/", base_url="http://localhost:8080").status_code == 400
+    assert client.get("/", base_url="http://localhost:8081").status_code == 400
+    assert (
+        client.get("/health/ready", base_url="http://localhost:8081").status_code == 400
+    )
+    assert client.get("/", base_url="http://evil.example:8080").status_code == 400
+    assert client.get("/", base_url="http://127.0.0.1:8080").status_code == 302
+
+
+def test_localhost_redirect_disabled_for_https_and_proxy(tmp_path):
+    for name, origin, proxy in (
+        ("https", "https://music.example.test", False),
+        ("proxy", "http://127.0.0.1:8080", True),
+    ):
+        base = tmp_path / name
+        base.mkdir()
+        paths = {
+            key: base / key
+            for key in (
+                "data_dir",
+                "credentials_dir",
+                "web_private_dir",
+                "setup_dir",
+                "legacy_dir",
+                "cache_dir",
+            )
+        }
+        for path in paths.values():
+            path.mkdir()
+        app = create_app(Settings(**paths, public_base_url=origin, trusted_proxy=proxy))
+        app.config.update(TESTING=True, WTF_CSRF_ENABLED=False)
+        assert (
+            app.test_client().get("/", base_url="http://localhost:8080").status_code
+            == 400
+        )

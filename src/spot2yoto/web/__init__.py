@@ -125,13 +125,22 @@ def create_app(settings=None):
     app.secret_key = _key(settings.web_private_dir)
     origin = settings.public_base_url.rstrip("/")
     parsed = urlsplit(origin)
+    localhost_alias = None
+    if (
+        parsed.scheme == "http"
+        and parsed.hostname == "127.0.0.1"
+        and not settings.trusted_proxy
+    ):
+        localhost_alias = (
+            f"http://localhost:{parsed.port}" if parsed.port else "http://localhost"
+        )
     app.config.update(
         SESSION_COOKIE_HTTPONLY=True,
         SESSION_COOKIE_SAMESITE="Lax",
         SESSION_COOKIE_SECURE=parsed.scheme == "https",
         PERMANENT_SESSION_LIFETIME=timedelta(hours=12),
         MAX_CONTENT_LENGTH=64 * 1024,
-        TRUSTED_HOSTS=[parsed.netloc],
+        TRUSTED_HOSTS=[parsed.netloc] + (["localhost"] if localhost_alias else []),
         SESSION_REFRESH_EACH_REQUEST=False,
         WTF_CSRF_SSL_STRICT=False,  # exact Origin enforced for all POSTs below
     )
@@ -197,6 +206,14 @@ def create_app(settings=None):
 
     @app.before_request
     def origin_check():
+        if localhost_alias and urlsplit(request.host_url).hostname == "localhost":
+            if (
+                request.host_url.rstrip("/") == localhost_alias
+                and request.method in ("GET", "HEAD")
+                and request.path == "/"
+            ):
+                return redirect(origin + "/", code=302)
+            abort(400)
         if (
             request.endpoint not in ("live", "ready")
             and request.host_url.rstrip("/") != origin

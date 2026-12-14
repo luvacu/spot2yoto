@@ -1,4 +1,5 @@
 {% extends 'base.html' %}{% from 'macros.html' import actions,diff with context %}
+{% block scripts %}<script defer src="{{ url_for('static', filename='track_youtube.js') }}"></script>{% endblock %}
 {% block title %}Card details{% endblock %}{% block content %}
 <div class="heading"><h1>{{ card.title or 'Untitled card' }}</h1>{{ actions(card.connection_id,card.card_id) }}</div>
 <p>Last seen {{ card.observed_at|stamp }} · Last confirmed {{ confirmed.confirmed_at|stamp if confirmed else 'Never' }}</p>
@@ -7,10 +8,17 @@
 {% if not card.playlist_ids %}<p class="notice">Unlinked: this card no longer has playlist links. Its existing content stays on Yoto.</p>{% endif %}
 <ol>{% for id in card.playlist_ids %}<li><a href="https://open.spotify.com/playlist/{{ id|urlencode }}" rel="noreferrer">{{ id }}</a></li>{% endfor %}</ol>
 <p>To change the order, edit the playlist links in the card description in Yoto.</p></section>
-<section class="panel"><h2>Confirmed tracks</h2>
+{% if not baseline %}<section class="panel"><h2>Confirmed tracks</h2>
 <ol>{% if confirmed %}{% for track in confirmed.tracks %}<li>{{ track.title or track.name or track.track_id }}</li>{% endfor %}{% endif %}</ol>
-{% if not confirmed %}<p>No confirmed version yet.</p>{% endif %}</section></div>
-{% if latest %}<section class="panel"><h2>Last comparison</h2>{{ diff(latest.diff) }}</section>{% endif %}
+{% if not confirmed %}<p>No confirmed version yet.</p>{% endif %}</section>{% endif %}</div>
+{% set save_url = url_for('save_youtube_link', connection=card.connection_id, card=card.card_id) %}
+{% set diff_id = card_diff_id(card.connection_id, card.card_id) %}
+{% if latest %}<section class="panel"><h2>Last comparison</h2>
+  {% set duration_url = url_for('approve_duration', run_id=latest.run_id, connection=card.connection_id, card=card.card_id, back='card') %}
+  {{ diff(latest, youtube_links, save_url, diff_id ~ '-latest', pending_audio, youtube_notices, sync_target,
+          duration_url=duration_url, automatic_duration_approvals=automatic_duration_approvals) }}
+</section>{% endif %}
+{% if baseline %}<section class="panel"><h2>Confirmed tracks</h2>{{ diff(baseline, youtube_links, save_url, diff_id ~ '-confirmed', pending_audio, youtube_notices, sync_target) }}</section>{% endif %}
 <section class="panel"><h2>Recovery history</h2>
 {% for backup in backups %}
 <details><summary>{{ backup.confirmed_at|stamp }} · {{ backup.local_state.tracks|length }} tracks</summary>
@@ -18,4 +26,5 @@
 {% if not loop.first and not unresolved %}<form action="/backups/{{ backup.id }}/restore" method="post">{{ csrf() }}
 <label class="check"><input type="checkbox" name="confirm" value="yes" required> Check this version against the live card. A separate approval is required to restore it.</label><button>Preview restore</button></form>{% endif %}</details>
 {% else %}<p>Confirmed changes will appear here.</p>{% endfor %}</section>
+{% include 'youtube_dialog.html' %}
 {% endblock %}

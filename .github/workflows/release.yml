@@ -126,7 +126,7 @@ jobs:
         run: |
           docker pull --platform "$PLATFORM" "$IMAGE@$DIGEST"
           docker image save "$IMAGE@$DIGEST" -o /tmp/candidate.tar
-          docker run --rm --network none --platform "$PLATFORM" --entrypoint sh "$IMAGE@$DIGEST" -c 'ffmpeg -version >/dev/null && ffprobe -version >/dev/null && deno --version >/dev/null && yt-dlp --version >/dev/null && python -c "from importlib.resources import files; p=files(\"spot2yoto.web\"); assert p.joinpath(\"templates/overview.html\").is_file(); assert p.joinpath(\"static\").is_dir()"'
+          docker run --rm --network none --platform "$PLATFORM" --entrypoint sh "$IMAGE@$DIGEST" -c 'ffmpeg -version >/dev/null && ffprobe -version >/dev/null && deno --version >/dev/null && yt-dlp --version >/dev/null && python -c "from importlib.resources import files; p=files(\"spot2yoto.web\"); assert p.joinpath(\"templates/home.html\").is_file(); assert p.joinpath(\"templates/settings.html\").is_file(); assert p.joinpath(\"static\").is_dir()"'
       - uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1
         with:
           input: /tmp/candidate.tar
@@ -163,7 +163,8 @@ jobs:
           ACTUAL=$(docker buildx imagetools inspect "$IMAGE:$VERSION" --format '{{json .Manifest}}' | python -c 'import json,sys; print(json.load(sys.stdin)["digest"])')
           test "$ACTUAL" = "$DIGEST"
           python scripts/render_release.py --image "$IMAGE:$VERSION@$DIGEST" --output release/docker-compose.yml
-          docker compose -f release/docker-compose.yml config --quiet
+          docker compose -f release/docker-compose.yml config --format json |
+            python -c 'import json, sys; sys.exit("Release Compose contains a build section" if any("build" in service for service in json.load(sys.stdin)["services"].values()) else 0)'
           cd release
           sha256sum docker-compose.yml > docker-compose.yml.sha256
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

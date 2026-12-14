@@ -1,0 +1,17 @@
+{% from 'macros.html' import csrf with context %}
+<dialog id="youtube-dialog" class="youtube-dialog" aria-labelledby="youtube-dialog-title">
+  <div class="heading"><h2 id="youtube-dialog-title"></h2><button class="secondary" type="button" data-close-youtube>Close</button></div>
+  <form method="post" id="youtube-link-form">
+    {{ csrf() }}
+    <input type="hidden" name="track_id">
+    <input type="hidden" name="diff_cell">
+    <label for="youtube-url">YouTube link</label>
+    <input id="youtube-url" name="youtube_url" type="url" inputmode="url" autocomplete="off" required aria-describedby="youtube-preview-status">
+    <p id="youtube-preview-status" role="status"></p>
+  </form>
+  <iframe title="YouTube video preview" referrerpolicy="strict-origin-when-cross-origin" allow="encrypted-media; picture-in-picture" allowfullscreen hidden></iframe>
+  <div class="actions">
+    <button type="submit" form="youtube-link-form" disabled>Save</button>
+    <a data-preview-link target="_blank" rel="noopener" hidden>Open preview on YouTube</a>
+  </div>
+</dialog>

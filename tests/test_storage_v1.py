@@ -5,6 +5,7 @@ import uuid
 import pytest
 
 from spot2yoto.contracts import RunRequest, RunResult
+from spot2yoto.migrations import VERSION
 from spot2yoto.reporting import Reporter
 from spot2yoto.state import StateDB
 
@@ -32,13 +33,74 @@ def test_legacy_is_backed_up_and_never_assigned(tmp_path):
             db.conn.execute("SELECT mapping_name FROM legacy_card_state").fetchone()[0]
             == "old"
         )
-        assert db.conn.execute("PRAGMA user_version").fetchone()[0] == 1
+        assert db.conn.execute("PRAGMA user_version").fetchone()[0] == VERSION
     with sqlite3.connect(str(path) + ".v0.bak") as backup:
         assert (
             backup.execute("SELECT mapping_name FROM card_state").fetchone()[0] == "old"
         )
     with StateDB(path):
         pass
+
+
+def test_v1_track_catalog_backfills_existing_songs(tmp_path):
+    path = tmp_path / "state.db"
+    with StateDB(path) as db:
+        tracks = [
+            {"track_id": "one", "position": 0, "title": "Song", "artist": "Artist"}
+        ]
+        write = db.prepare_write(
+            "account",
+            "card",
+            None,
+            "sync",
+            {},
+            {},
+            {"tracks": tracks},
+            "before",
+            "after",
+        )
+        db.confirm_write(write)
+        db.stage_media("account", "one", "mp3-v1", {})
+        db.stage_media("account", "two", "mp3-v1", {})
+        db.conn.execute("DROP TABLE track_duration_approvals")
+        db.conn.execute("DROP TABLE spotify_tracks")
+        db.conn.execute("PRAGMA user_version=1")
+
+    with StateDB(path) as db:
+        assert db.get_confirmed_tracks("account", "card") == tracks
+        tracked = db.conn.execute(
+            "SELECT track_id,title,artist,youtube_video_id FROM spotify_tracks"
+        )
+        assert {tuple(row) for row in tracked} == {
+            ("one", "Song", "Artist", None),
+            ("two", "", "", None),
+        }
+        assert db.conn.execute("PRAGMA user_version").fetchone()[0] == VERSION
+
+
+def test_v2_upgrade_keeps_matches_and_adds_video_specific_approvals(tmp_path):
+    path = tmp_path / "state.db"
+    with StateDB(path) as db:
+        db.conn.execute(
+            "INSERT INTO spotify_tracks VALUES('one','Song','Artist','firstVideo1',NULL)"
+        )
+        db.conn.execute(
+            "INSERT INTO spotify_tracks VALUES('two','Other song','Artist','firstVideo1',NULL)"
+        )
+        db.conn.execute("DROP TABLE track_duration_approvals")
+        db.conn.execute("PRAGMA user_version=2")
+
+    with StateDB(path) as db:
+        assert (
+            db.get_youtube_matches(["one"])["one"]["youtube_video_id"] == "firstVideo1"
+        )
+        assert db.approve_track_duration("one", "firstVideo1", 623000)
+        assert db.get_youtube_matches(["one"])["one"]["duration_approval_ms"] == 623000
+        assert db.get_youtube_matches(["two"])["two"]["duration_approval_ms"] is None
+        assert db.update_youtube_link("one", "secondVid02")
+        assert not db.approve_track_duration("one", "firstVideo1", 123000)
+        assert not db.approve_track_duration("one", "secondVid02", 123000)
+        assert db.get_youtube_matches(["one"])["one"]["duration_approval_ms"] is None
 
 
 def test_unknown_and_newer_database_rejected(tmp_path):
@@ -66,6 +128,36 @@ def test_journal_atomic_and_account_isolation(tmp_path):
             db.prepare_write(
                 "one", "same", None, "sync", {}, {}, state, "before", "after"
             )
+        db.mark_write(write, "unconfirmed")
+        assert (
+            db.prepare_write(
+                "one",
+                "same",
+                None,
+                "sync",
+                {},
+                {},
+                state,
+                "different",
+                "after",
+                supersedes=write,
+            )
+            is None
+        )
+        with pytest.raises(ValueError, match="size limit"):
+            db.prepare_write(
+                "one",
+                "same",
+                None,
+                "sync",
+                {},
+                {"title": "a" * 2_000_000},
+                state,
+                "before",
+                "after",
+                supersedes=write,
+            )
+        assert db.get_write(write)["status"] == "prepared"
         db.confirm_write(write)
         assert db.get_confirmed_tracks("one", "same") == state["tracks"]
         assert db.get_confirmed_card("two", "same") is None
@@ -96,14 +188,15 @@ def test_queue_schedule_and_review_are_durable(tmp_path):
             **db.review_context("a"),
             "account_id": "a",
             "card_id": "c",
-            "operation": "sync",
+            "operation": "restore",
+            "backup_id": "backup",
         }
         review = db.create_review(scope, 2000)
         reviewed = RunRequest(
             str(uuid.uuid4()),
             "manual",
-            "sync",
-            {"account_id": "a", "card_id": "c"},
+            "restore",
+            {"account_id": "a", "card_id": "c", "backup_id": "backup"},
             1001,
             review,
         )
@@ -130,6 +223,48 @@ def test_reporting_discards_sensitive_fields_and_bounds_events(tmp_path):
         rows = db.conn.execute("SELECT * FROM run_events ORDER BY sequence").fetchall()
         assert len(rows) == 1000 and rows[-1]["code"] == "events_truncated"
         assert "CANARY" not in json.dumps([dict(row) for row in rows])
+
+
+def test_large_card_keeps_failure_reasons_in_storage_and_bounds_the_log(tmp_path):
+    with StateDB(tmp_path / "state.db") as db:
+        run = request()
+        db.enqueue_or_get(run)
+        titles = [
+            f"Track {index:05} from a large Spotify playlist - Artist"
+            for index in range(10_000)
+        ]
+        reason = {
+            "download": {
+                "detail": "duration_mismatch",
+                "duration_check": {
+                    "spotify_seconds": 99,
+                    "downloaded_seconds": 623,
+                    "tolerance_seconds": 30,
+                },
+            }
+        }
+        diff = {
+            "before_titles": [],
+            "after_titles": titles,
+            "added": titles,
+            "removed": [],
+            "after_track_ids": [f"{index:022}" for index in range(len(titles))],
+            "failed_positions": list(range(len(titles))),
+            "track_failures": {str(index): reason for index in range(len(titles))},
+        }
+        db.record_card(run.id, "account", "card", "failed", {"diff": diff})
+        stored = db.conn.execute("SELECT data FROM run_cards").fetchone()[0]
+        assert len(stored.encode()) > 2_000_000
+        assert json.loads(stored)["diff"]["track_failures"]["9999"] == reason
+
+        Reporter(db, run.id).emit(
+            "card_finished", "error", "account", "card", plan=diff
+        )
+        fields = json.loads(
+            db.conn.execute("SELECT fields FROM run_events").fetchone()[0]
+        )
+        assert sorted(map(int, fields["plan"]["track_failures"])) == list(range(100))
+        assert fields["plan"]["track_failures"]["99"] == reason
 
 
 def _legacy(path):

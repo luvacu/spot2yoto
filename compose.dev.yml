@@ -1,0 +1,20 @@
+x-development: &development
+  pull_policy: build
+  develop:
+    watch:
+      - action: rebuild
+        path: ./src
+      - action: rebuild
+        path: ./Dockerfile
+      - action: rebuild
+        path: ./pyproject.toml
+      - action: rebuild
+        path: ./uv.lock
+
+services:
+  web:
+    <<: *development
+    image: spot2yoto:dev-web
+  worker:
+    <<: *development
+    image: spot2yoto:dev-worker

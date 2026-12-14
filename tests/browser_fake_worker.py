@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import signal
 import socket
@@ -10,6 +11,7 @@ from pathlib import Path
 
 from spot2yoto import service, sync
 from spot2yoto.config import Settings
+from spot2yoto.exceptions import DownloadError
 from spot2yoto.models import (
     SpotifyPlaylist,
     SpotifyTrack,
@@ -54,10 +56,34 @@ def playlist(_client, _url):
     )
 
 
-def download(_name, _artist, directory, *_args):
+def download(
+    _name,
+    _artist,
+    directory,
+    _format,
+    _track_id,
+    duration_ms,
+    *_args,
+    youtube_video_id,
+    on_youtube_match,
+    approved_duration_ms=None,
+):
+    if youtube_video_id == "badLength01" and duration_ms is not None:
+        error = DownloadError.media_failure(
+            "duration_mismatch",
+            duration_check={
+                "spotify_seconds": 60,
+                "downloaded_seconds": 623,
+                "tolerance_seconds": 30,
+            },
+        )
+        error.youtube_video_id = youtube_video_id
+        raise error
+    if on_youtube_match:
+        on_youtube_match("firstVideo1")
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / "fixture.mp3"
-    path.write_bytes(b"fixture audio")
+    path.write_bytes((youtube_video_id or "firstVideo1").encode("ascii"))
     return path
 
 
@@ -77,12 +103,13 @@ class FakeYoto:
     def get_content(self, _card_id):
         return json.loads(ledger_path.read_text())
 
-    def upload_track(self, _path, **_kwargs):
+    def upload_track(self, path, **_kwargs):
+        audio = path.read_bytes()
         return YotoTranscodeResult(
             upload_id="upload1",
-            transcoded_sha256="a" * 64,
-            duration=60,
-            file_size=13,
+            transcoded_sha256=hashlib.sha256(audio).hexdigest(),
+            duration=623 if audio == b"badLength01" else 60,
+            file_size=len(audio),
             channels="stereo",
             format="mp3",
         )

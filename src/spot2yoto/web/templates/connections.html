@@ -1,47 +1,68 @@
-{% extends 'base.html' %}{% from 'macros.html' import badge %}
-{% block title %}Connections{% endblock %}{% block content %}
-<h1>Connections</h1>
-<p>Register the exact callback with each provider, save the public client ID, then sign in and approve access on the provider’s website.</p>
-<p>If you already have an app, reuse its client ID and add the callback shown here. An old port 8888 <code>/callback</code> address is different. Keep it if a legacy tool still uses it. For NAS access, configure your HTTPS origin before registering callbacks.</p>
-<div class="grid">
-{% for provider in ['spotify','yoto'] %}
-{% set saved = provider_settings.get(provider) %}
-{% set accounts = connections|selectattr('provider','equalto',provider)|list %}
-<section class="panel"><h2>{{ provider|capitalize }}</h2>
-<p>Callback URL</p><code>{{ callbacks[provider] }}</code>
-<details {% if not saved %}open{% endif %}><summary>Application settings</summary>
-{% if provider == 'spotify' %}
-<ol>
-<li>Open the <a href="https://developer.spotify.com/dashboard" target="_blank" rel="noopener noreferrer">Spotify Developer Dashboard</a>. Create an app or edit an existing one. Give a new app a name and description, and select Web API if prompted.</li>
-<li>Add the exact callback shown above under Redirect URIs.</li>
-<li>If you are not the app owner, ask the owner to add your Spotify account email under User Management. Spot2Yoto uses PKCE, so enter only the Client ID below.</li>
-</ol>
-{% else %}
-<ol>
-<li>Open the <a href="https://dashboard.yoto.dev/" target="_blank" rel="noopener noreferrer">Yoto Developer Dashboard</a>. Create an app or edit an existing Public Client.</li>
-<li>Add the exact callback shown above under Allowed Callback URLs.</li>
-<li>Enable the <code>user:content:manage</code> and <code>offline_access</code> scopes. Copy the client ID below.</li>
-</ol>
-{% endif %}
-<form action="/connections/settings" method="post">{{ csrf() }}<input type="hidden" name="provider" value="{{ provider }}">
-<label>Client ID<input name="client_id" required maxlength="256" pattern="[A-Za-z0-9_\-]+" value="{{ saved.client_id if saved else '' }}"></label>
-{% if saved %}<label class="check"><input type="checkbox" name="confirm" required value="yes"> I understand that changing the ID requires reconnecting accounts.</label>{% endif %}
-<button class="secondary">Save {{ provider|capitalize }} ID</button></form></details>
-{% for account in accounts %}
-<div class="row"><strong>{{ account.label }}</strong>{{ badge(account.status) }}</div>
-<form action="/connections/{{ provider }}/start" method="post" data-oauth>{{ csrf() }}
-<input type="hidden" name="connection_id" value="{{ account.id }}">
-<button class="secondary">Reconnect {{ account.label }}</button></form>
-<details><summary>Disconnect {{ account.label }}</summary>
-<p>This removes saved authorization and stops future syncs for this connection. Existing cards stay on Yoto. <a href="/settings/security">Confirm your password</a> first.</p>
-<form action="/connections/{{ account.id }}/disconnect" method="post">{{ csrf() }}
-<label class="check"><input type="checkbox" name="confirm" value="yes" required> Disconnect {{ account.label }}</label>
-<button class="danger">Disconnect</button></form></details>
-{% endfor %}
-{% if saved and (provider=='yoto' or not accounts) %}
-<form action="/connections/{{ provider }}/start" method="post" data-oauth>{{ csrf() }}
-<button>Connect {{ provider|capitalize }}</button></form>
-{% elif accounts and provider=='spotify' %}<p>Disconnect this account before connecting another Spotify account.</p>{% endif %}
+{% from 'macros.html' import badge %}
+<section id="connections" aria-labelledby="connections-heading">
+	<h2 id="connections-heading">Connections</h2>
+	<div class="grid">
+		{% for provider in ['spotify','yoto'] %}
+			{% set saved = provider_settings.get(provider) %}
+			{% set accounts = connections|selectattr('provider','equalto',provider)|list %}
+			<section class="panel">
+				<h3>{{ provider|capitalize }}</h3>
+
+				{% if accounts|length > 1 %}
+					<p class="notice">Disconnect extra Yoto accounts to keep one connection and resume syncing.</p>
+				{% else %}
+					<details {% if not accounts or not saved %}open{% endif %}><summary>Application settings</summary>
+						{% if provider == 'spotify' %}
+							<ol>
+								<li>Open the <a href="https://developer.spotify.com/dashboard" target="_blank" rel="noopener noreferrer">Spotify Developer Dashboard</a>. Create an app or edit an existing one. Give a new app a name and description.</li>
+								<li>Select <b>Web API</b></li>
+								<li>Add this exact <b>Callback URL</b> under Redirect URIs.<br/><code>{{ callbacks[provider] }}</code></li>
+								<li>If you are not the app owner, ask the owner to add your Spotify account email under <b>User Management</b></li>
+								<li>Copy the <b>Client ID</b> and paste it below.</li>
+							</ol>
+						{% else %}
+							<ol>
+								<li>Open the <a href="https://dashboard.yoto.dev/" target="_blank" rel="noopener noreferrer">Yoto Developer Dashboard</a>. Create an app or edit an existing one.</li>
+								<li>Select <b>Public Client</b></li>
+								<li>Add this exact <b>Callback URL</b> under Allowed Callback URLs.<br/><code>{{ callbacks[provider] }}</code></li>
+								<li>Enable the <code>family:library:manage</code>, <code>user:content:view</code>, <code>user:content:manage</code>, and <code>offline_access</code> scopes.</li>
+								<li>Copy the <b>Client ID</b> and paste it below.</li>
+							</ol>
+						{% endif %}
+						<form action="/connections/settings" method="post" data-oauth>{{ csrf() }}<input type="hidden" name="provider" value="{{ provider }}">
+							<label>Client ID<input name="client_id" required maxlength="256" pattern="[A-Za-z0-9_\-]+" value="{{ saved.client_id if saved else '' }}"></label>
+							{% if saved %}<label class="check"><input type="checkbox" name="confirm" value="yes"> Confirm a change to the Client ID. Changing it requires reconnection.</label>{% endif %}
+							<button>Save &amp; connect {{ provider|capitalize }}</button>
+						</form>
+					</details>
+				{% endif %}
+
+				{% for account in accounts %}
+					<div class="row"><strong>{{ account.label }}</strong>{{ badge(account.status) }}</div>
+					{% if accounts|length == 1 %}
+						{% if provider == 'yoto' and 'user:content:view' not in account.scopes.split() %}
+							<p>Enable <code>user:content:view</code> for your Yoto app, then reconnect this account to grant card-read access.</p>
+						{% endif %}
+
+						<form action="/connections/{{ provider }}/start" method="post" data-oauth>{{ csrf() }}
+							<input type="hidden" name="connection_id" value="{{ account.id }}">
+							<button class="secondary">Reconnect {{ account.label }}</button>
+						</form>
+					{% endif %}
+
+					<details><summary>Disconnect {{ account.label }}</summary>
+						<p>This removes saved authorization and stops future syncs for this connection. Existing cards stay on Yoto.</p>
+						<form action="/connections/{{ account.id }}/disconnect" method="post">{{ csrf() }}
+							<label class="check"><input type="checkbox" name="confirm" value="yes" required> Disconnect {{ account.label }}</label>
+							<button class="danger">Disconnect</button>
+						</form>
+					</details>
+				{% endfor %}
+
+				{% if accounts|length == 1 %}
+					<p>Disconnect this account before connecting another {{ provider|capitalize }} account.</p>
+				{% endif %}
+			</section>
+		{% endfor %}
+	</div>
 </section>
-{% endfor %}</div><p>Connecting again creates a fresh sync history for that account. Preview before resuming the schedule.</p>
-{% endblock %}

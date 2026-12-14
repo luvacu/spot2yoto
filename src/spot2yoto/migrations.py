@@ -10,8 +10,21 @@ from pathlib import Path
 
 from .locks import FileLock
 
-VERSION = 1
+VERSION = 3
 LEGACY = {"card_state", "sync_state", "media_cache"}
+SPOTIFY_TRACKS = """CREATE TABLE spotify_tracks (
+    track_id TEXT PRIMARY KEY NOT NULL,
+    title TEXT NOT NULL,
+    artist TEXT NOT NULL,
+    youtube_video_id TEXT,
+    youtube_override_id TEXT
+)"""
+TRACK_DURATION_APPROVALS = """CREATE TABLE track_duration_approvals (
+    track_id TEXT NOT NULL REFERENCES spotify_tracks(track_id) ON DELETE CASCADE,
+    youtube_video_id TEXT NOT NULL,
+    duration_ms INTEGER NOT NULL CHECK(duration_ms > 0),
+    PRIMARY KEY (track_id, youtube_video_id)
+)"""
 SCHEMA = [
     "CREATE TABLE connections(id TEXT PRIMARY KEY, provider TEXT NOT NULL, label TEXT NOT NULL, external_id TEXT, generation INTEGER NOT NULL DEFAULT 1, status TEXT NOT NULL, scopes TEXT NOT NULL DEFAULT '', last_verified INTEGER, safe_error TEXT)",
     "CREATE UNIQUE INDEX active_label ON connections(provider,label) WHERE status != 'disconnected'",
@@ -39,6 +52,8 @@ SCHEMA = [
     "CREATE TABLE oauth_attempts(state_digest TEXT PRIMARY KEY, provider TEXT NOT NULL, session_binding TEXT NOT NULL, verifier TEXT NOT NULL, callback TEXT NOT NULL, connection_id TEXT, connection_generation INTEGER, expires_at INTEGER NOT NULL)",
     "CREATE TABLE reviews(id TEXT PRIMARY KEY, scope TEXT NOT NULL, expires_at INTEGER NOT NULL, consumed INTEGER NOT NULL DEFAULT 0)",
     "CREATE TABLE metadata(key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+    SPOTIFY_TRACKS,
+    TRACK_DURATION_APPROVALS,
 ]
 
 
@@ -49,6 +64,48 @@ def connect(path: Path) -> sqlite3.Connection:
     conn.execute("PRAGMA busy_timeout=5000")
     conn.execute("PRAGMA synchronous=FULL")
     return conn
+
+
+def _upgrade_to_v2(conn):
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        conn.execute(SPOTIFY_TRACKS)
+        conn.execute(
+            """INSERT OR IGNORE INTO spotify_tracks(track_id,title,artist)
+               SELECT t.track_id, COALESCE(json_extract(t.data,'$.title'),''),
+                      COALESCE(json_extract(t.data,'$.artist'),'')
+               FROM confirmed_tracks t JOIN confirmed_cards c USING(connection_id,card_id)
+               ORDER BY c.confirmed_at DESC, t.rowid DESC"""
+        )
+        conn.execute(
+            """INSERT OR IGNORE INTO spotify_tracks(track_id,title,artist)
+               SELECT json_extract(track.value,'$.track_id'),
+                      COALESCE(json_extract(track.value,'$.title'),''),
+                      COALESCE(json_extract(track.value,'$.artist'),'')
+               FROM card_writes w, json_each(w.local_state,'$.tracks') track
+               WHERE json_extract(track.value,'$.track_id') IS NOT NULL
+               ORDER BY w.created_at DESC, w.rowid DESC"""
+        )
+        conn.execute(
+            """INSERT OR IGNORE INTO spotify_tracks(track_id,title,artist)
+               SELECT track_id, '', '' FROM staged_audio"""
+        )
+        conn.execute("PRAGMA user_version=2")
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+
+
+def _upgrade_to_v3(conn):
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        conn.execute(TRACK_DURATION_APPROVALS)
+        conn.execute("PRAGMA user_version=3")
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
 
 
 def initialize(path: Path) -> None:
@@ -66,7 +123,7 @@ def initialize(path: Path) -> None:
             version = conn.execute("PRAGMA user_version").fetchone()[0]
             if version > VERSION:
                 raise RuntimeError("Database schema is newer than this application")
-            if version == VERSION:
+            if version in (1, 2, VERSION):
                 tables = {
                     r[0]
                     for r in conn.execute(
@@ -82,16 +139,25 @@ def initialize(path: Path) -> None:
                     "run_events",
                     "confirmed_cards",
                     "confirmed_tracks",
+                    "staged_audio",
                     "card_writes",
                     "admin",
                     "oauth_attempts",
                     "reviews",
                 }
+                if version >= 2:
+                    required.add("spotify_tracks")
+                if version >= 3:
+                    required.add("track_duration_approvals")
                 if (
                     not required.issubset(tables)
                     or conn.execute("PRAGMA foreign_key_check").fetchone() is not None
                 ):
                     raise RuntimeError("Invalid database schema")
+                if version == 1:
+                    _upgrade_to_v2(conn)
+                if version < 3:
+                    _upgrade_to_v3(conn)
                 return
             tables = {
                 r[0]

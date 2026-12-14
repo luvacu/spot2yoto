@@ -205,14 +205,20 @@ def create_app(settings=None):
 
     @app.after_request
     def security(response):
+        csp = "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+        referrer_policy = "same-origin"
+        if request.endpoint in {"card_detail", "run_detail"}:
+            csp += "; frame-src https://www.youtube-nocookie.com"
+            # YouTube uses the embedding page's origin to identify the player.
+            referrer_policy = "strict-origin-when-cross-origin"
+        elif request.path.startswith("/oauth/"):
+            referrer_policy = "no-referrer"
         response.headers.update(
             {
-                "Content-Security-Policy": "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+                "Content-Security-Policy": csp,
                 "X-Content-Type-Options": "nosniff",
                 "X-Frame-Options": "DENY",
-                "Referrer-Policy": "no-referrer"
-                if request.path.startswith("/oauth/")
-                else "same-origin",
+                "Referrer-Policy": referrer_policy,
                 "Cache-Control": "no-store",
             }
         )
@@ -261,7 +267,7 @@ def create_app(settings=None):
                 login_user(Admin(1))
                 session.permanent = True
                 session["recent_auth"] = int(time.time())
-                return redirect(url_for("overview"), code=303)
+                return redirect(url_for("home"), code=303)
         return render_template("setup.html")
 
     @app.route("/login", methods=["GET", "POST"])
@@ -285,7 +291,7 @@ def create_app(settings=None):
                 login_user(Admin(row["session_generation"]))
                 session.permanent = True
                 session["recent_auth"] = int(time.time())
-                return redirect(url_for("overview"), code=303)
+                return redirect(url_for("home"), code=303)
             flash("Login failed.", "error")
         return render_template("login.html")
 

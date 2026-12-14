@@ -7,6 +7,10 @@ import re
 from pathlib import Path
 
 IMAGE = re.compile(r'docker\.io/[a-z0-9]+(?:[._-][a-z0-9]+)*/[a-z0-9]+(?:[._-][a-z0-9]+)*:(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-[0-9A-Za-z.-]+)?@sha256:[0-9a-f]{64}\Z')
+COMMON_BLOCK = re.compile(
+    r'^x-common:[^\n]*\n.*?(?=^[^\s#]|\Z)', re.MULTILINE | re.DOTALL
+)
+BUILD_BLOCK = re.compile(r'^  build:[^\n]*\n(?:\n* {4,}[^\n]*\n)*', re.MULTILINE)
 
 
 def render(template: Path, output: Path, image: str) -> None:
@@ -17,6 +21,7 @@ def render(template: Path, output: Path, image: str) -> None:
     if source.count(marker) != 1:
         raise ValueError('Expected exactly one shared local image reference')
     result = source.replace(marker, f'image: {image}')
+    result = COMMON_BLOCK.sub(lambda section: BUILD_BLOCK.sub('', section[0]), result)
     if 'spot2yoto:local' in result:
         raise ValueError('Local image remains in release artifact')
     output.parent.mkdir(parents=True, exist_ok=True)

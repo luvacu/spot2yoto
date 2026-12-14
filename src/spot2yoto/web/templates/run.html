@@ -1,22 +1,117 @@
 {% extends 'base.html' %}{% from 'macros.html' import badge,diff with context %}
+{% block scripts %}<script defer src="{{ url_for('static', filename='track_youtube.js') }}"></script>{% endblock %}
+{% macro failure(info, outcome, needs_yoto_read_access=false) %}
+<p class="notice {{ 'error' if outcome in ('failed', 'uncertain') else '' }}">
+  <strong>{{ info|failure_label }}.</strong>
+  {% if outcome == 'uncertain' %}
+    Yoto hasn’t confirmed the update. Check the card before retrying.
+  {% elif info.error_code == 'auth_required' %}
+    <a href="{{ url_for('settings_page', _anchor='connections') }}">Check {{ {'yoto': 'Yoto', 'spotify': 'Spotify'}.get(info.provider, 'account') }} authorization</a>
+  {% elif info.error_code == 'multiple_connections' %}
+    <a href="{{ url_for('settings_page', _anchor='connections') }}">Disconnect extra Yoto accounts</a> to keep one connection and resume syncing.
+  {% elif info.error_code == 'permission_denied' %}
+    {% if needs_yoto_read_access %}
+      This card’s Yoto connection needs <code>user:content:view</code> to read card content.
+      Enable the scope for your Yoto app, then
+      <a href="{{ url_for('settings_page', _anchor='connections') }}">reconnect Yoto</a>.
+    {% elif info.provider == 'yoto' and info.step in ('discover_cards', 'read_card_content', 'recheck_card_content') %}
+      Verify that your Yoto app has <code>user:content:view</code> enabled, then
+      <a href="{{ url_for('settings_page', _anchor='connections') }}">check the Yoto connection</a>.
+    {% elif info.provider == 'yoto' %}
+      Verify that the connected Yoto account can manage this MYO content.
+    {% elif info.provider == 'spotify' %}
+      Verify that the connected Spotify account can open the linked playlist and that the app has playlist access.
+    {% else %}
+      Run a new preview to capture which provider and step failed.
+    {% endif %}
+  {% elif info.error_code == 'review_required' %}
+    {% if run.mode == 'restore' %}
+      Preview the restore again to approve this version.
+    {% else %}
+      Start a new sync to apply the current playlist.
+    {% endif %}
+  {% endif %}
+</p>
+{% if info.download %}<p class="error-detail">{{ info.download|download_summary }}</p>{% endif %}
+{% endmacro %}
 {% block title %}Run details{% endblock %}{% block content %}
 <p><a href="/runs">‹ Run history</a></p>
 <div class="heading"><h1>{{ run.mode|capitalize }} · {{ run.trigger }}</h1>{{ badge(run.status) }}</div>
 <p>{{ run.requested_at|stamp }} {% if run.finished_at and run.started_at %} · {{ run.finished_at-run.started_at }} seconds{% endif %}
 {% for k,v in (run.counts|json_decode).items() %} · {{ v }} {{ k|replace('_',' ') }}{% endfor %}</p>
-{% if run.status in ['queued','running'] %}<div class="notice" data-active="/runs/{{ run.id }}/events" role="status"><span id="progress">Waiting for the worker…</span> <a href="/runs/{{ run.id }}">Refresh</a></div>{% endif %}
-{% if run.reason %}<p class="notice">{{ run.reason|replace('_',' ')|capitalize }}. {% if run.reason=='no_matches' %}Check for Spotify playlist URLs in Yoto card descriptions.{% elif run.reason=='auth_required' %}<a href="/connections">Check authorizations</a>{% endif %}</p>{% endif %}
+{% set order = 'desc' if descending else none %}
+{% if run.status in ['queued','running'] %}<div class="notice" data-active="{{ url_for('events', run_id=run.id) }}" role="status"><span id="progress">Waiting for the worker…</span> <a href="{{ url_for('run_detail', run_id=run.id, order=order) }}">Refresh</a></div>{% endif %}
+{% if connection_failure %}
+  {{ failure(connection_failure, run.status) }}
+{% elif run.reason == 'no_matches' %}
+  <p class="notice">No matching cards. Check for Spotify playlist URLs in Yoto card descriptions.</p>
+{% elif run.reason == 'interrupted' or (run.reason and not accounts and not cards) %}
+  {{ failure({'error_code': run.reason}, run.status) }}
+{% endif %}
 {% for account in accounts %}{% set info=account.data|json_decode %}
-<p><strong>{{ info.label or 'Yoto account' }}</strong> {{ badge(account.outcome) }} {{ (info.error_code or '')|replace('_',' ') }}</p>{% endfor %}
-{% for item in cards %}{% set info=item.data|json_decode %}
+<p><strong>{{ info.label or 'Yoto account' }}</strong> {{ badge(account.outcome) }}
+  {% if info.error_code == 'no_matches' %}No matching cards{% endif %}
+</p>
+{% if info.error_code and info.error_code != 'no_matches'
+      and (info.step or not cards|selectattr('connection_id', 'equalto', account.connection_id)|list) %}
+  {{ failure(info, account.outcome) }}
+{% endif %}
+{% endfor %}
+{% for item in cards %}{% set info=item.info %}
+{% set card_key = (item.connection_id, item.card_id) %}
 <section class="panel"><div class="heading"><h2><a href="{{ url_for('card_detail',connection=item.connection_id,card=item.card_id) }}">{{ info.title or item.card_id }}</a></h2>{{ badge(item.outcome) }}</div>
-{% if info.error_code %}<p class="notice error">{{ info.error_code|replace('_',' ')|capitalize }}.
-{% if item.outcome=='uncertain' %}Yoto hasn’t confirmed the update. Check the card before retrying.
-{% elif info.error_code=='review_required' %}Run a new preview to review this change.
-{% elif info.error_code=='auth_required' %}<a href="/connections">Reconnect your account</a>
-{% else %}Check your source playlists and retry with a preview.{% endif %}</p>{% endif %}
-{{ diff(info.diff) }}</section>{% endfor %}
-<section class="panel"><h2>Run log</h2><ol class="log" id="events">
-{% for event in events %}<li data-id="{{ event.sequence }}"><small>{{ event.timestamp|stamp }} · {{ event.severity }}</small>{{ event.code|replace('_',' ')|capitalize }} {% for k,v in (event.fields|json_decode).items() if k not in ('account_id','card_id') %} · {{ k|replace('_',' ') }} {{ v }}{% endfor %}</li>{% endfor %}
-</ol>{% if events|length==100 %}<a href="?after={{ events[-1].sequence }}">Next events →</a>{% endif %}</section>
+{% if info.counts.skipped %}<p>{{ info.counts.tracks }} synced · {{ info.counts.skipped }} skipped</p>{% endif %}
+{% if info.error_code %}
+  {% set needs_yoto_read_access = info.get('provider') in (none, 'yoto')
+      and info.get('step') in (none, 'read_card_content', 'recheck_card_content')
+      and item.yoto_scopes is not none and 'user:content:view' not in item.yoto_scopes.split() %}
+  {{ failure(info, item.outcome, needs_yoto_read_access) }}
+{% endif %}
+{% set save_url = url_for('save_youtube_link', connection=item.connection_id, card=item.card_id, run=run.id, order=order, after=after or none) %}
+{% set duration_url = url_for('approve_duration', run_id=run.id, connection=item.connection_id, card=item.card_id, order=order, after=after or none) %}
+{% set review_id = info.get('diff', {}).get('review_id') if run.mode == 'preview' and (run.target|json_decode or {}).backup_id else none %}
+{{ diff(item.comparison, youtube_links, save_url, card_diff_id(*card_key, run_id=run.id), pending_audio.get(card_key, ()),
+        youtube_notices, card_key if card_key in syncable else none, review_id, duration_url, automatic_duration_approvals) }}</section>{% endfor %}
+<section class="panel" aria-labelledby="run-log-heading">
+  <h2 id="run-log-heading">Run log</h2>
+  <table class="run-log" role="table" aria-labelledby="run-log-heading">
+    <thead role="rowgroup"><tr role="row">
+      <th scope="col" role="columnheader" aria-sort="{{ 'descending' if descending else 'ascending' }}">
+        <a href="{{ url_for('run_detail', run_id=run.id, order=none if descending else 'desc', _anchor='run-log-heading') }}">Date<span class="log-sort" aria-hidden="true"></span></a>
+      </th>
+      <th scope="col" role="columnheader">Log level</th><th scope="col" role="columnheader">Log message</th>
+    </tr></thead>
+    <tbody id="events" role="rowgroup" data-cursor="{{ event_cursor }}">
+      {% for event in events %}
+      <tr role="row" data-id="{{ event.sequence }}" data-timestamp="{{ event.timestamp }}">
+        <td role="cell"><time datetime="{{ event.datetime }}">{{ event.date }} <span>{{ event.time }}</span></time></td>
+        <td role="cell"><span class="log-level log-level-{{ event.severity }}">{{ event.severity }}</span></td>
+        <td role="cell" class="log-message">
+          <div class="event-summary">{{ event.message }}</div>
+          {% for note in event.notes %}<p class="log-note">{{ note }}</p>{% endfor %}
+          {% if event.track_comparison %}
+          {% with comparison=event.track_comparison, diff_id=event.diff_id,
+                  save_url=url_for('save_event_youtube_link', run_id=run.id, sequence=event.sequence, order=order, after=after or none),
+                  duration_url=url_for('approve_duration', run_id=run.id, connection=event.card_key[0], card=event.card_key[1], order=order, after=after or none, event=event.sequence)
+                      if (event.card_key[0] and event.card_key[1] and event.track_comparison.duration_mismatches) else none,
+                  open_diff=event.sequence == focus,
+                  pending_audio=pending_audio.get(event.card_key, ()), sync_target=event.card_key if event.card_key in syncable else none %}
+            {% include 'log_comparison.html' %}
+          {% endwith %}
+          {% endif %}
+        </td>
+      </tr>
+      {% else %}
+      <tr role="row" id="empty-log"><td role="cell" colspan="3">No log entries yet.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% if after or has_next_events %}
+  <div class="actions log-navigation">
+    {% if after %}<a href="{{ url_for('run_detail', run_id=run.id, order=order) }}">‹ First events</a>{% endif %}
+    {% if has_next_events %}<a href="{{ url_for('run_detail', run_id=run.id, order=order, after=events[-1].sequence) }}">Next events →</a>{% endif %}
+  </div>
+  {% endif %}
+</section>
+{% include 'youtube_dialog.html' %}
 {% endblock %}

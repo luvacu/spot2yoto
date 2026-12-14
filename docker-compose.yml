@@ -1,6 +1,9 @@
-# Release downloads replace the local image with a verified Docker Hub digest.
+# Release downloads use a verified Docker Hub digest and omit the local build.
 x-common: &common
   image: spot2yoto:local
+  build:
+    context: .
+    target: runtime
   user: "10001:10001"
   restart: unless-stopped
   init: true
@@ -31,7 +34,6 @@ services:
       - data:/data
       - credentials:/credentials
       - web-private:/web-private
-      # - ./legacy:/legacy:ro
     healthcheck:
       test:
         - CMD

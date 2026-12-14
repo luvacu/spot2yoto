@@ -1,0 +1,15 @@
+{% extends 'base.html' %}
+{% block title %}Settings{% endblock %}
+{% block content %}
+<h1>Settings</h1>
+<nav class="settings-nav" aria-label="Settings sections">
+  <a href="#connections">Connections</a>
+  <a href="#schedule">Schedule</a>
+  <a href="#security">Security</a>
+</nav>
+{% include 'connections.html' %}
+<div class="grid">
+  {% include 'schedule.html' %}
+  {% include 'security.html' %}
+</div>
+{% endblock %}

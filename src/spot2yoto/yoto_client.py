@@ -300,7 +300,7 @@ class YotoClient:
                         status_code=None,
                     )
                 if (
-                    not re.fullmatch(r"[a-fA-F0-9]{64}", str(sha))
+                    not is_transcoded_sha256(sha)
                     or not isinstance(info["duration"], (int, float))
                     or info["duration"] <= 0
                     or not isinstance(info["fileSize"], int)
@@ -401,6 +401,13 @@ def file_sha256(path: Path) -> str:
         for chunk in iter(lambda: f.read(8192), b""):
             h.update(chunk)
     return h.hexdigest()
+
+
+def is_transcoded_sha256(value: object) -> bool:
+    """Accept Yoto's unpadded base64url digest and older hex values."""
+    return isinstance(value, str) and bool(
+        re.fullmatch(r"[A-Za-z0-9_-]{43}|[a-fA-F0-9]{64}", value)
+    )
 
 
 def _audio_content_type(path: Path) -> str:

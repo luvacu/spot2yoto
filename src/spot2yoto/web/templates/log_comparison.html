@@ -1,0 +1,7 @@
+{% from 'macros.html' import diff with context %}
+{% set notices = youtube_notices|default(()) %}
+<details class="log-tracks"{% if open_diff|default(false) %} open{% else %}{% for notice in notices if notice.startswith(diff_id ~ '-') %}{% if loop.first %} open{% endif %}{% endfor %}{% endif %}>
+  <summary>View track diff</summary>
+  {{ diff(comparison, youtube_links, save_url, diff_id, pending_audio, notices, sync_target|default(none),
+          duration_url=duration_url, automatic_duration_approvals=automatic_duration_approvals) }}
+</details>

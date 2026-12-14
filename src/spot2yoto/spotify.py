@@ -8,7 +8,7 @@ from urllib.parse import urlsplit
 import requests
 import spotipy
 
-from spot2yoto.exceptions import SpotifyError
+from spot2yoto.exceptions import AuthError, SpotifyError
 from spot2yoto.models import SpotifyPlaylist, SpotifyTrack
 
 _ID = re.compile(r"^[A-Za-z0-9]{1,64}$")
@@ -193,6 +193,8 @@ def fetch_playlist(sp: spotipy.Spotify, playlist_url: str) -> SpotifyPlaylist:
     for attempt in range(2):
         try:
             return _read_playlist(sp, playlist_id)
+        except AuthError:
+            raise
         except SpotifyError as exc:
             if attempt == 0 and str(exc) in (
                 "Playlist changed during read",

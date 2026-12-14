@@ -23,6 +23,10 @@ class CardResult:
     error_code: str | None = None
     counts: dict[str, int] = field(default_factory=dict)
     diff: dict[str, Any] = field(default_factory=dict)
+    provider: str | None = None
+    step: str | None = None
+    http_status: int | None = None
+    download: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)

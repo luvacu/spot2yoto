@@ -7,13 +7,14 @@
   <title>{% block title %}Home{% endblock %} · Spot2Yoto</title>
   <link rel="stylesheet" href="/static/style.css">
   <script defer src="/static/dashboard.js"></script>
+  {% block scripts %}{% endblock %}
 </head>
 <body>
 <header><div class="shell bar">
   <a class="brand" href="/"><span class="mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>Spot2Yoto</a>
   {% if current_user.is_authenticated %}
   <nav aria-label="Main">
-    {% for path,label in [('/','Overview'),('/runs','Runs'),('/connections','Connections'),('/schedule','Schedule'),('/settings/security','Security')] %}
+    {% for path,label in [('/','Home'),('/runs','Runs'),('/settings','Settings')] %}
     <a href="{{ path }}" {% if request.path==path or request.path.startswith(path+'/') %}aria-current="page"{% endif %}>{{ label }}</a>
     {% endfor %}
   </nav>
@@ -21,7 +22,7 @@
   {% endif %}
 </div></header>
 <main class="shell">
-  {% for kind,message in get_flashed_messages(with_categories=true) %}
+  {% for kind,message in get_flashed_messages(with_categories=true) if kind != 'youtube_edit' %}
   <p role="alert" class="notice {{ kind }}">{{ message }}</p>
   {% endfor %}
   {% block content %}{% endblock %}

@@ -8,19 +8,15 @@ Spotify supplies playlist metadata. Audio is found separately using a YouTube se
 
 ## Start the dashboard
 
-You need Docker with Compose, a Yoto account with MYO cards, and Spotify and Yoto developer applications. For a released build, obtain the release's `docker-compose.yml` and checksum from its trusted release page and verify the checksum. For local development, build the image from this checkout:
-
-```sh
-docker build --target runtime -t spot2yoto:local .
-```
+You need Docker with Compose, a Yoto account with MYO cards, and Spotify and Yoto developer applications. For a released build, obtain the release's `docker-compose.yml` and checksum from its trusted release page and verify the checksum.
 
 1. Place the Compose file in a private project folder. On a fresh installation, the first visitor who submits a valid passphrase twice at `/setup` becomes the sole administrator. Keep access private and complete setup before enabling a remote proxy. No claim file or Docker log code is needed.
-2. For access on the Docker host, leave `PUBLIC_BASE_URL` as `http://127.0.0.1:8080` and the default loopback port binding. Start the project with your container manager or `docker compose up -d`. Open `http://127.0.0.1:8080` **on that host**. Opening `http://localhost:8080/` redirects to that canonical address. Use the canonical address for setup and provider callbacks. For a remote browser, use an SSH local forward with the same loopback origin. The browser's loopback address is its own machine.
-3. Choose and confirm a nonempty password. You will be signed in and taken to the overview. Once an administrator exists, setup is disabled. Upgrades preserve the existing administrator.
-4. Open **Connections** and follow the setup steps for Spotify and Yoto. If you already have developer apps from the CLI, add the new callback URL shown for each provider and reuse its Client ID. Spot2Yoto uses PKCE, so it only needs the Client ID. Select **Connect** and approve access on the provider's site. Changing a Client ID requires reconnection.
-5. In the Yoto app, add one or more canonical `https://open.spotify.com/playlist/<id>` links to a MYO card's description. In Spot2Yoto select **Preview**, inspect the recorded card and proposed changes, then use **Sync now** or apply an explicitly reviewed change. Inspect the run and listen to the resulting card. Enable the schedule only after a satisfactory preview and sync. It starts paused and accepts intervals of 1–720 hours.
+2. For access on the Docker host, leave `PUBLIC_BASE_URL` as `http://127.0.0.1:8080` and the default loopback port binding. Start a downloaded release with your container manager or `docker compose up -d`. From a source checkout, run `docker compose up --build -d`. Open `http://127.0.0.1:8080` **on that host**. Opening `http://localhost:8080/` redirects to that canonical address. Use the canonical address for setup and provider callbacks. For a remote browser, use an SSH local forward with the same loopback origin. The browser's loopback address is its own machine.
+3. Choose and confirm a nonempty password. You will be signed in and taken to **Home**. Once an administrator exists, setup is disabled. Upgrades preserve the existing administrator.
+4. Open **Settings**, then **Connections**, and follow the setup steps for Spotify and Yoto. If you already have developer apps from the CLI, add the new callback URL shown for each provider and reuse its Client ID. Spot2Yoto uses PKCE, so it only needs the Client ID. Select **Save & connect Spotify** or **Save & connect Yoto**, then approve access on the provider's site. Spot2Yoto supports one connection per provider. If you previously connected multiple Yoto accounts, disconnect the extras to resume syncing.
+5. In the Yoto app, add one or more canonical `https://open.spotify.com/playlist/<id>` links to a MYO card's description. In Spot2Yoto use **Preview** to inspect the proposed changes or **Sync now** to apply them. Inspect the run and listen to the resulting card. Enable automatic sync under **Schedule** in **Settings**. It starts paused and accepts intervals of 1–720 hours.
 
-A preview does not publish card content. A first replacement of nonempty unverified content, a substantial removal, an unexpected remote edit, or a retained restore can require a fresh review. Reviews expire, and changes made after preview can invalidate them. If a write's response is lost, the worker compares the card with the journal before allowing another write. Review blocked or uncertain results in Runs rather than repeatedly submitting syncs.
+Preview shows the current and proposed card content. Manual and scheduled syncs replace the chapters of linked cards with the playlist tracks that pass preparation, including when chapters were edited directly in Yoto before the run. The worker logs skipped tracks and retries them on the next sync. A card update requires at least one prepared track. The worker checks for concurrent edits before publishing. If a write's response is lost, it checks the live card against the journal before allowing a fresh update.
 
 ## Remote access and Synology
 
@@ -32,11 +28,11 @@ Run SQLite and lock files on local storage with reliable POSIX locking, not SMB 
 
 ## Operations and recovery
 
-Use **Runs** to inspect card outcomes and events. A fresh worker heartbeat indicates that the process is responding, not that a sync succeeded. A queued run stays queued when the worker is offline. If credentials expire, use **Connections** to reconnect. Failures in one Yoto account do not necessarily prevent another from finishing. Check free disk space, container logs and provider permissions for repeated failures. Container Manager's log viewer or `docker compose logs web worker` are secondary diagnostics. Avoid sharing OAuth callback URLs, credentials or private card data.
+Use **Runs** to inspect card outcomes and events. A fresh worker heartbeat indicates that the process is responding, not that a sync succeeded. A queued run stays queued when the worker is offline. If credentials expire, reconnect under **Connections** in **Settings**. Check free disk space, container logs and provider permissions for repeated failures. Container Manager's log viewer or `docker compose logs web worker` are secondary diagnostics. Avoid sharing OAuth callback URLs, credentials or private card data.
 
-Change the administrator password in **Security** using the current password. There is no password reset or recovery route, file or code. Previously issued recovery codes are no longer accepted. Keep the password in a password manager.
+Change the administrator password under **Security** in **Settings** using the current password. There is no password reset or recovery route, file or code. Previously issued recovery codes are no longer accepted. Keep the password in a password manager.
 
-For a card restore, open its recorded card details, preview a retained version and apply its review. Restore checks retained media and current card state. It cannot guarantee recovery if upstream media no longer exists. A restored card is held for review before a later sync can replace it. A remote write may already have succeeded even when its response was lost. Resolve its journal state in the dashboard before retrying.
+For a card restore, open its recorded card details, preview a retained version and approve the restore. Restore checks retained media and current card state. A later sync can replace the restored chapters with the current playlist tracks.
 
 Runs is pruned after 30 days or beyond 500 completed runs, and individual event streams are bounded. Up to five confirmed recovery versions per card are retained for 30 days. Unresolved writes remain until reconciled. The worker's cache is disposable. Do not delete live database files or lock files while services are running. Container logs rotate by default. Storage caps and cache behavior should be checked on the actual host.
 
@@ -44,11 +40,17 @@ Before backup, pause the schedule and stop **both** services. Back up the `data`
 
 ## Moving from the old CLI
 
-Stop the old application and cron jobs first. Back up the old database, configuration and token files without printing secrets. The new application has no operator CLI. For a fresh installation, create the administrator first, leave the schedule paused and mount a **stopped, consistent copy** at the optional `./legacy:/legacy:ro` entry in Compose. The importer accepts the fixed filenames `config.yaml`, `state.db`, `tokens.json`, `.spotify_cache`, and `tokens/*.json` in that directory. It rejects a database with SQLite sidecars or an unsupported schema. Files must be owned by root or the application UID, must not be world-writable or symlinks, and must meet the importer’s file size and type limits. Open **Import legacy data**, inspect and explicitly confirm. Import requires a fresh destination before connecting providers or running jobs.
-
-The importer copies public client IDs and archives supported historical database rows for inspection. It does not assign old unscoped rows to an account, import tokens or reuse old cached audio. Reconnect each provider, preview live cards and approve any first replacement that needs review. Keep the original backup. A recognized old database already in the active data volume is backed up and migrated at startup, with old rows preserved separately. Unrecognized or newer schemas fail closed. See [operator notes](docs/operations.md) for troubleshooting and recovery details.
+Stop the old application and cron jobs first. Keep a backup of the old database, configuration and token files. For a fresh installation, create the administrator, configure each provider under **Connections** in **Settings**, and preview live cards before enabling the schedule. A recognized old database already in the active data volume is backed up and migrated at startup, with old rows preserved separately. Unrecognized or newer schemas fail closed. See [operator notes](docs/operations.md) for troubleshooting and recovery details.
 
 ## Development and validation
+
+For local development, start Compose Watch from the checkout:
+
+```sh
+docker compose -f docker-compose.yml -f compose.dev.yml watch
+```
+
+Keep the command running while you edit. Changes in `src/`, the Dockerfile, or the Python dependency files rebuild the web and worker images and recreate their containers using the same project volumes. Refresh the dashboard after a rebuild to see UI changes.
 
 Tests use an isolated Docker image and fake providers. Never mount household volumes or use real credentials in tests.
 

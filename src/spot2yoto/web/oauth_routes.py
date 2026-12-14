@@ -24,50 +24,111 @@ PROVIDERS = {
     ),
     "yoto": (
         "https://login.yotoplay.com/authorize",
-        "user:content:manage offline_access",
+        "user:content:view user:content:manage offline_access",
     ),
 }
 
 
 def register_oauth(app, db, settings):
+    def active_connections(provider):
+        c = db().conn
+        return c.execute(
+            "SELECT id, generation FROM connections WHERE provider=? AND status != 'disconnected' LIMIT 2",
+            (provider,),
+        ).fetchall()
+
+    @app.post("/connections/settings")
+    @login_required
+    def connection_settings():
+        provider = request.form.get("provider")
+        client_id = request.form.get("client_id", "").strip()
+        if (
+            provider not in PROVIDERS
+            or not client_id
+            or len(client_id) > 256
+            or not client_id.isascii()
+            or not all(ch.isalnum() or ch in "_-" for ch in client_id)
+        ):
+            abort(400)
+        c = db().conn
+        try:
+            with (
+                FileLock(settings.data_dir / "sync.lock", blocking=False),
+                db().transaction(),
+            ):
+                accounts = active_connections(provider)
+                if len(accounts) > 1:
+                    return resolve_extra_connections()
+                row = c.execute(
+                    "SELECT client_id FROM provider_settings WHERE provider=?",
+                    (provider,),
+                ).fetchone()
+                if row and row[0] != client_id:
+                    if request.form.get("confirm") != "yes":
+                        flash(
+                            "Confirm the Client ID change before continuing.", "error"
+                        )
+                        return redirect(
+                            url_for("settings_page", _anchor="connections"), code=303
+                        )
+                    if time.time() - session.get("recent_auth", 0) > 300:
+                        flash("Sign in again before changing a client ID.", "error")
+                        return redirect(url_for("login"), code=303)
+                    c.execute(
+                        "UPDATE connections SET status='reconnect_required', generation=generation+1 WHERE provider=? AND status != 'disconnected'",
+                        (provider,),
+                    )
+                    accounts = active_connections(provider)
+                if not row or row[0] != client_id:
+                    c.execute(
+                        "INSERT INTO provider_settings(provider,client_id) VALUES(?,?) ON CONFLICT(provider) DO UPDATE SET client_id=excluded.client_id,revision=revision+1",
+                        (provider, client_id),
+                    )
+                    c.execute(
+                        "DELETE FROM oauth_attempts WHERE provider=?", (provider,)
+                    )
+                return start_authorization(
+                    provider, client_id, accounts[0] if accounts else None
+                )
+        except LockBusy:
+            abort(409)
+
+    def resolve_extra_connections():
+        flash("Disconnect extra Yoto accounts to keep one connection.", "error")
+        return redirect(url_for("settings_page", _anchor="connections"), code=303)
+
     @app.post("/connections/<provider>/start")
     @login_required
     def oauth_start(provider):
         if provider not in PROVIDERS:
             abort(404)
-        row = (
-            db()
-            .conn.execute(
+        c = db().conn
+        with db().transaction():
+            row = c.execute(
                 "SELECT client_id FROM provider_settings WHERE provider=?", (provider,)
-            )
-            .fetchone()
-        )
-        if not row:
-            flash("Set the provider client ID first.", "error")
-            return redirect(url_for("connections"), code=303)
+            ).fetchone()
+            if not row:
+                flash("Set the provider client ID first.", "error")
+                return redirect(url_for("settings_page"), code=303)
+            accounts = active_connections(provider)
+            if len(accounts) > 1:
+                return resolve_extra_connections()
+            previous = accounts[0] if accounts else None
+            previous_id = request.form.get("connection_id")
+            if previous_id and (not previous or previous["id"] != previous_id):
+                abort(404)
+            return start_authorization(provider, row[0], previous)
+
+    def start_authorization(provider, client_id, previous):
         state, verifier = secrets.token_urlsafe(32), secrets.token_urlsafe(64)
         binding = session.setdefault("oauth_binding", secrets.token_urlsafe(32))
-        previous_id = request.form.get("connection_id", "")
-        generation = None
-        if previous_id:
-            previous = (
-                db()
-                .conn.execute(
-                    "SELECT id, generation FROM connections WHERE id=? AND provider=? AND status != ?",
-                    (previous_id, provider, "disconnected"),
-                )
-                .fetchone()
-            )
-            if not previous:
-                abort(404)
-            generation = previous["generation"]
         connection_id = str(uuid.uuid4())
         # Bound the signed cookie even when the user repeatedly abandons consent.
         for key in list(session):
             if key.startswith(("oauth_label_", "oauth_previous_", "oauth_client_")):
                 session.pop(key)
-        session["oauth_previous_" + connection_id] = previous_id
-        session["oauth_client_" + connection_id] = row[0]
+        session["oauth_previous_" + connection_id] = previous["id"] if previous else ""
+        session["oauth_client_" + connection_id] = client_id
         callback = (
             settings.public_base_url.rstrip("/") + "/oauth/" + provider + "/callback"
         )
@@ -85,14 +146,13 @@ def register_oauth(app, db, settings):
                 verifier,
                 callback,
                 connection_id,
-                generation,
+                previous["generation"] if previous else None,
                 int(time.time()) + 600,
             ),
         )
-        c.commit()
         extra = {"audience": "https://api.yotoplay.com"} if provider == "yoto" else {}
         with OAuth2Client(
-            client_id=row[0],
+            client_id=client_id,
             redirect_uri=callback,
             scope=PROVIDERS[provider][1],
             code_challenge_method="S256",
@@ -132,13 +192,13 @@ def register_oauth(app, db, settings):
         expected_client = session.pop("oauth_client_" + row["connection_id"], None)
         if request.args.get("error") or not request.args.get("code"):
             flash("Authorization was not completed.", "error")
-            return redirect(url_for("connections"), code=303)
+            return redirect(url_for("settings_page"), code=303)
         setting = c.execute(
             "SELECT client_id FROM provider_settings WHERE provider=?", (provider,)
         ).fetchone()
         if not setting or setting[0] != expected_client:
             flash("Provider settings changed. Start authorization again.", "error")
-            return redirect(url_for("connections"), code=303)
+            return redirect(url_for("settings_page"), code=303)
         try:
             with OAuth2Client(
                 client_id=setting[0],
@@ -215,20 +275,9 @@ def register_oauth(app, db, settings):
                                 if not changed:
                                     raise ValueError("Connection changed")
                             else:
-                                used = {
-                                    item["label"].casefold()
-                                    for item in c.execute(
-                                        "SELECT label FROM connections WHERE provider=? AND status != ?",
-                                        (provider, "disconnected"),
-                                    )
-                                }
-                                base = "Spotify" if provider == "spotify" else "Yoto"
-                                label = base
-                                if label.casefold() in used:
-                                    number = 2
-                                    while f"{base} {number}".casefold() in used:
-                                        number += 1
-                                    label = f"{base} {number}"
+                                label = provider.capitalize()
+                            if active_connections(provider):
+                                raise ValueError("A connection already exists")
                             c.execute(
                                 "INSERT INTO connections(id,provider,label,generation,status,scopes,last_verified) VALUES(?,?,?,1,?,?,?)",
                                 (
@@ -239,6 +288,9 @@ def register_oauth(app, db, settings):
                                     data["scope"],
                                     int(time.time()),
                                 ),
+                            )
+                            preview_requested = db().request_connection_preview(
+                                int(time.time())
                             )
                         if previous_id:
                             try:
@@ -259,9 +311,11 @@ def register_oauth(app, db, settings):
             sqlite3.IntegrityError,
         ):
             flash("Authorization could not be completed. Please try again.", "error")
-            return redirect(url_for("connections"), code=303)
-        flash("Connection added.")
-        return redirect(url_for("connections"), code=303)
+            return redirect(url_for("settings_page"), code=303)
+        flash("Connection renewed." if previous_id else "Connection added.")
+        return redirect(
+            url_for("home" if preview_requested else "settings_page"), code=303
+        )
 
     @app.post("/connections/<connection_id>/disconnect")
     @login_required
@@ -276,8 +330,8 @@ def register_oauth(app, db, settings):
         if request.form.get("confirm") != "yes":
             abort(400)
         if time.time() - session.get("recent_auth", 0) > 300:
-            flash("Confirm your password before disconnecting.", "error")
-            return redirect(url_for("security_settings"), code=303)
+            flash("Sign in again before disconnecting.", "error")
+            return redirect(url_for("login"), code=303)
         try:
             with FileLock(settings.data_dir / "sync.lock", blocking=False):
                 store = TokenStore(settings.credentials_dir)
@@ -291,7 +345,12 @@ def register_oauth(app, db, settings):
                             "DELETE FROM oauth_attempts WHERE connection_id=?",
                             (connection_id,),
                         )
+                        preview_requested = db().request_connection_preview(
+                            int(time.time())
+                        )
                     store.delete(connection_id)
         except LockBusy:
             abort(409)
-        return redirect(url_for("connections"), code=303)
+        return redirect(
+            url_for("home" if preview_requested else "settings_page"), code=303
+        )

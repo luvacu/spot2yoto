@@ -1,8 +1,9 @@
-{% extends 'base.html' %}{% block title %}Schedule{% endblock %}
-{% block content %}<section class="panel narrow"><p class="eyebrow">Automatic sync</p><h1>Schedule</h1>
+<section class="panel" id="schedule" aria-labelledby="schedule-heading">
+<h2 id="schedule-heading">Schedule</h2>
 <p>Next sync · {{ schedule.next_due|stamp if schedule.enabled else 'Paused' }}</p>
-<form method="post">{{ csrf() }}<input type="hidden" name="revision" value="{{ schedule.revision }}">
+<form action="{{ url_for('schedule') }}" method="post">{{ csrf() }}<input type="hidden" name="revision" value="{{ schedule.revision }}">
 <label>Interval in hours<input type="number" name="interval_hours" min="1" max="720" required value="{{ schedule.interval_hours }}"></label>
 <label class="check"><input type="checkbox" name="enabled" {% if schedule.enabled %}checked{% endif %}> Enable automatic sync</label>
+<p>Scheduled runs replace the chapters on linked Yoto cards with the current Spotify playlist tracks.</p>
 <p>Saving starts a new interval. Pausing lets the current run finish. After downtime, the worker catches up once.</p>
-<button>Save schedule</button></form></section>{% endblock %}
+<button>Save schedule</button></form></section>

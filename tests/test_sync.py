@@ -1,5 +1,6 @@
 """Offline safety invariants for playlist planning and recovery."""
 
+from copy import deepcopy
 from types import SimpleNamespace
 
 import pytest
@@ -9,7 +10,7 @@ from spot2yoto.manifest import remote_fingerprint, source_fingerprint
 from spot2yoto.models import SpotifyPlaylist, SpotifyTrack
 from spot2yoto.recovery import reconcile_card
 from spot2yoto.spotify import fetch_playlist
-from spot2yoto.sync import _merge, parse_links
+from spot2yoto.sync import _card_diff, _merge, parse_links
 
 
 def track(id):
@@ -46,6 +47,31 @@ def test_order_changes_fingerprint_and_dedup():
     assert source_fingerprint([a, b], first) != source_fingerprint([b, a], second)
 
 
+def test_comparison_identifies_duplicate_titles_by_audio_and_keeps_proposed_ids():
+    title = "Song - Artist"
+    before = {
+        "content": {
+            "chapters": [
+                {"title": title, "trackUrl": "yoto:#second"},
+                {"title": title, "trackUrl": "yoto:#external"},
+                {"title": title, "trackUrl": "yoto:#first"},
+            ]
+        }
+    }
+    confirmed = [
+        {
+            "track_id": spotify_id,
+            "title": "Song",
+            "artist": "Artist",
+            "transcoded_sha256": audio_id,
+        }
+        for spotify_id, audio_id in [("S1", "first"), ("S2", "second")]
+    ]
+    changes = _card_diff(before, "Card", [(title, "S1"), (title, "S2")], confirmed)
+    assert changes["before_track_ids"] == ["S2", None, "S1"]
+    assert changes["after_track_ids"] == ["S1", "S2"]
+
+
 def test_null_item_blocks_playlist():
     data = {
         "name": "x",
@@ -73,7 +99,7 @@ def test_recovery_confirms_intended_without_reposting():
                 }
             ]
 
-        def confirm_write(self, id):
+        def confirm_write(self, id, remote_hash):
             self.confirmed.append(id)
 
     db = DB()
@@ -81,6 +107,78 @@ def test_recovery_confirms_intended_without_reposting():
         db, SimpleNamespace(get_content=lambda _: card), "account", "card"
     )
     assert db.confirmed == ["w"]
+
+
+@pytest.mark.parametrize(
+    "edit", [None, "trackUrl", "order", "ambient", "duration", "total"]
+)
+def test_recovery_verifies_yoto_readback_without_accepting_other_changes(db, edit):
+    from spot2yoto.models import YotoChapter, YotoContentPayload
+    from spot2yoto.yoto_client import _build_content_body
+
+    intended = _build_content_body(
+        YotoContentPayload(
+            card_id="card",
+            title="Playlist",
+            chapters=[
+                YotoChapter(
+                    title=title,
+                    transcoded_sha256=digit * 64,
+                    duration=60,
+                    file_size=10,
+                    format="mp3",
+                )
+                for title, digit in (("First", "a"), ("Second", "b"))
+            ],
+        )
+    )
+    remote = deepcopy(intended)
+    chapters = remote["content"]["chapters"]
+    for chapter in chapters:
+        chapter.update(ambient=None, availableFrom=None)
+        chapter["tracks"][0]["ambient"] = None
+    chapters[0]["duration"] += 1
+    chapters[0]["tracks"][0]["duration"] += 1
+    media = remote["metadata"]["media"]
+    media["duration"] += 1
+    del media["readableFileSize"]
+
+    if edit == "order":
+        chapters.reverse()
+    elif edit == "trackUrl":
+        chapters[0]["tracks"][0]["trackUrl"] = "yoto:#" + "c" * 64
+    elif edit == "ambient":
+        chapters[0]["ambient"] = True
+    elif edit == "duration":
+        chapters[0]["duration"] += 1
+        chapters[0]["tracks"][0]["duration"] += 1
+        media["duration"] += 1
+    elif edit == "total":
+        media["duration"] += 1
+
+    intended_hash = remote_fingerprint(intended)
+    write = db.prepare_write(
+        "account",
+        "card",
+        None,
+        "sync",
+        {},
+        intended,
+        {"remote_fingerprint": intended_hash},
+        remote_fingerprint({}),
+        intended_hash,
+    )
+    assert reconcile_card(
+        db, SimpleNamespace(get_content=lambda _: remote), "account", "card"
+    ) == (edit is None)
+    if edit:
+        assert db.get_write(write)["reconciliation"] == "conflict"
+        assert db.get_confirmed_card("account", "card") is None
+    else:
+        assert db.get_write(write)["status"] == "confirmed"
+        assert db.get_confirmed_card("account", "card")["remote_fingerprint"] == (
+            remote_fingerprint(remote)
+        )
 
 
 def test_failed_playlist_cannot_publish_or_commit(monkeypatch, tmp_path):
@@ -101,10 +199,13 @@ def test_failed_playlist_cannot_publish_or_commit(monkeypatch, tmp_path):
         def record_discovery(self, *args):
             pass
 
+        def record_spotify_tracks(self, tracks):
+            assert [track.track_id for track in tracks] == ["A"]
+
         def unresolved(self, *args):
             return []
 
-        def prepare_write(self, *args):
+        def prepare_write(self, *args, **kwargs):
             self.writes.append(args)
 
     class Yoto:
@@ -161,6 +262,12 @@ def test_preview_never_stages_or_publishes(monkeypatch):
         def record_discovery(self, *args):
             pass
 
+        def record_spotify_tracks(self, tracks):
+            assert [track.track_id for track in tracks] == ["A"]
+
+        def get_youtube_matches(self, tracks):
+            return {}
+
         def unresolved(self, *args):
             return []
 
@@ -173,7 +280,7 @@ def test_preview_never_stages_or_publishes(monkeypatch):
         def stage_media(self, *args):
             pytest.fail("preview staged media")
 
-        def prepare_write(self, *args):
+        def prepare_write(self, *args, **kwargs):
             pytest.fail("preview prepared a write")
 
     class Yoto:
@@ -247,6 +354,9 @@ def test_restore_requires_verified_media_and_bound_review():
         def get_write(self, id):
             return backup
 
+        def get_confirmed_tracks(self, *args):
+            return []
+
         def review_context(self, id):
             return {"connection_generation": 1}
 
@@ -261,7 +371,7 @@ def test_restore_requires_verified_media_and_bound_review():
             self.prepared = args
             return "w"
 
-        def confirm_write(self, id):
+        def confirm_write(self, id, remote_hash):
             self.confirmed = id
 
     class Yoto:
@@ -304,7 +414,7 @@ def test_restore_requires_verified_media_and_bound_review():
         lambda: False,
     )
     assert restored.outcome == "restored" and db.confirmed == "w"
-    assert db.prepared[6]["restore_hold"] is True
+    assert db.prepared[6]["input_fingerprint"] is None
 
 
 def test_restore_rejects_unavailable_media():
@@ -341,10 +451,16 @@ def test_restore_rejects_unavailable_media():
 
 
 @pytest.mark.parametrize(
-    ("response_id", "outcome"), [("card", "updated"), ("other", "uncertain")]
+    ("response_id", "edited_readback", "outcome", "digest"),
+    [
+        ("card", False, "updated", "a" * 64),
+        ("card", False, "updated", "-_Ab" * 10 + "cdE"),
+        ("other", False, "updated", "-_Ab" * 10 + "cdE"),
+        ("card", True, "uncertain", "-_Ab" * 10 + "cdE"),
+    ],
 )
 def test_publish_occurs_only_after_journal_and_complete_staging(
-    monkeypatch, tmp_path, response_id, outcome
+    monkeypatch, tmp_path, response_id, edited_readback, outcome, digest
 ):
     from spot2yoto import sync
     from spot2yoto.contracts import RunRequest
@@ -353,7 +469,7 @@ def test_publish_occurs_only_after_journal_and_complete_staging(
     desc = "https://open.spotify.com/playlist/A"
     media = {
         "upload_id": "upload",
-        "transcoded_sha256": "a" * 64,
+        "transcoded_sha256": digest,
         "file_sha256": "b" * 64,
         "duration": 1,
         "file_size": 10,
@@ -372,6 +488,15 @@ def test_publish_occurs_only_after_journal_and_complete_staging(
         def record_discovery(self, *args):
             pass
 
+        def record_spotify_tracks(self, tracks):
+            pass
+
+        def get_youtube_matches(self, track_ids):
+            return {
+                track_id: {"youtube_override_id": None, "duration_approval_ms": None}
+                for track_id in track_ids
+            }
+
         def unresolved(self, *args):
             return []
 
@@ -387,7 +512,7 @@ def test_publish_occurs_only_after_journal_and_complete_staging(
         def stage_media(self, *args):
             events.append("stage")
 
-        def prepare_write(self, *args):
+        def prepare_write(self, *args, **kwargs):
             events.append("journal")
             return "write"
 
@@ -410,7 +535,9 @@ def test_publish_occurs_only_after_journal_and_complete_staging(
 
         def update_content_body(self, id, body):
             events.append("publish")
-            self.content = body
+            self.content = deepcopy(body)
+            if edited_readback:
+                self.content["title"] = "Different title"
             return {"cardId": response_id}
 
     monkeypatch.setattr(
@@ -422,6 +549,7 @@ def test_publish_occurs_only_after_journal_and_complete_staging(
         cache_max_bytes=1024,
         sync=SimpleNamespace(transcode_poll_interval=2, transcode_poll_max_attempts=60),
     )
+    yoto = Yoto()
     result = sync.sync_account(
         DB(),
         RunRequest("run", "manual", "sync", None, 0),
@@ -429,10 +557,13 @@ def test_publish_occurs_only_after_journal_and_complete_staging(
         lambda: False,
         "account",
         object(),
-        Yoto(),
+        yoto,
         settings,
     )
     assert result[0].outcome == outcome
+    assert yoto.content["content"]["chapters"][0]["tracks"][0]["trackUrl"] == (
+        f"yoto:#{digest}"
+    )
     assert events == (
         ["stage", "journal", "publish", "confirm"]
         if outcome == "updated"

@@ -65,6 +65,56 @@ class StateDB:
         )
         return [json.loads(row[0]) for row in rows]
 
+    def record_spotify_tracks(self, tracks):
+        with self.transaction():
+            self.conn.executemany(
+                """INSERT INTO spotify_tracks(track_id,title,artist) VALUES(?,?,?)
+                   ON CONFLICT(track_id) DO UPDATE SET title=excluded.title, artist=excluded.artist""",
+                ((track.track_id, track.name, track.artist) for track in tracks),
+            )
+
+    def get_youtube_matches(self, track_ids):
+        return {
+            row["track_id"]: row
+            for row in self.conn.execute(
+                """SELECT t.track_id, t.youtube_video_id, t.youtube_override_id,
+                          a.duration_ms AS duration_approval_ms
+                   FROM spotify_tracks t LEFT JOIN track_duration_approvals a
+                     ON a.track_id=t.track_id
+                     AND a.youtube_video_id=COALESCE(t.youtube_override_id,t.youtube_video_id)
+                   WHERE t.track_id IN (SELECT value FROM json_each(?))""",
+                (_json(list(track_ids)),),
+            )
+        }
+
+    def record_youtube_match(self, track_id, video_id):
+        self.conn.execute(
+            """UPDATE spotify_tracks SET youtube_video_id=?
+               WHERE track_id=? AND youtube_video_id IS NULL""",
+            (video_id, track_id),
+        )
+
+    def update_youtube_link(self, track_id, video_id):
+        return (
+            self.conn.execute(
+                "UPDATE spotify_tracks SET youtube_override_id=? WHERE track_id=?",
+                (video_id, track_id),
+            ).rowcount
+            == 1
+        )
+
+    def approve_track_duration(self, track_id, video_id, duration_ms):
+        return (
+            self.conn.execute(
+                """INSERT INTO track_duration_approvals(track_id,youtube_video_id,duration_ms)
+               SELECT track_id, ?, ? FROM spotify_tracks
+               WHERE track_id=? AND youtube_override_id IS NULL AND youtube_video_id=?
+               ON CONFLICT(track_id,youtube_video_id) DO UPDATE SET duration_ms=excluded.duration_ms""",
+                (video_id, duration_ms, track_id, video_id),
+            ).rowcount
+            == 1
+        )
+
     def get_staged_audio(self, connection_id, track_id, recipe):
         row = self.conn.execute(
             "SELECT metadata FROM staged_audio WHERE connection_id=? AND track_id=? AND recipe=?",
@@ -135,9 +185,21 @@ class StateDB:
         local_state,
         before_hash,
         intended_hash,
+        *,
+        supersedes=None,
     ):
+        """Record a fresh plan, atomically replacing a checked unconfirmed write."""
         write_id = str(uuid.uuid4())
         with self.transaction():
+            if supersedes is not None:
+                replaced = self.conn.execute(
+                    """UPDATE card_writes SET status='superseded'
+                       WHERE id=? AND connection_id=? AND card_id=? AND before_hash=?
+                         AND status='prepared' AND reconciliation='unconfirmed'""",
+                    (supersedes, connection_id, card_id, before_hash),
+                )
+                if replaced.rowcount != 1:
+                    return None
             self.conn.execute(
                 "INSERT INTO card_writes(id,connection_id,card_id,operation,run_id,created_at,before_json,intended_json,local_state,before_hash,intended_hash,status) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
                 (
@@ -194,35 +256,6 @@ class StateDB:
             (reconciliation, write_id),
         )
 
-    def abandon_unconfirmed(self, write_id, review_id):
-        """Retain the journal while allowing an explicitly reviewed retry."""
-        with self.transaction():
-            write = self.get_write(write_id)
-            review = self.get_review(review_id)
-            if (
-                not write
-                or not review
-                or not review["consumed"]
-                or write["status"] != "prepared"
-                or write["reconciliation"] != "unconfirmed"
-            ):
-                return False
-            scope = review["scope"]
-            if (
-                scope.get("retry_write_id") != write_id
-                or scope.get("account_id") != write["connection_id"]
-                or scope.get("card_id") != write["card_id"]
-                or scope.get("remote_hash") != write["before_hash"]
-            ):
-                return False
-            return (
-                self.conn.execute(
-                    "UPDATE card_writes SET status='superseded' WHERE id=? AND status='prepared' AND reconciliation='unconfirmed'",
-                    (write_id,),
-                ).rowcount
-                == 1
-            )
-
     def get_recovery_versions(self, connection_id, card_id):
         return [
             self._write(r)
@@ -232,7 +265,7 @@ class StateDB:
             )
         ]
 
-    def confirm_write(self, write_id):
+    def confirm_write(self, write_id, remote_hash=None):
         with self.transaction():
             write = self.get_write(write_id)
             if not write or write["status"] != "prepared":
@@ -247,10 +280,17 @@ class StateDB:
                     cid,
                     card,
                     state.get("input_fingerprint"),
-                    state.get("remote_fingerprint", write["intended_hash"]),
+                    remote_hash
+                    or state.get("remote_fingerprint", write["intended_hash"]),
                     state.get("manifest_version", 1),
                     now,
-                    _json({k: v for k, v in state.items() if k != "tracks"}),
+                    _json(
+                        {
+                            k: v
+                            for k, v in state.items()
+                            if k not in {"tracks", "remote_fingerprint"}
+                        }
+                    ),
                 ),
             )
             self.conn.execute(
@@ -274,9 +314,22 @@ class StateDB:
         )
 
     def record_card(self, run_id, connection_id, card_id, outcome, data):
+        diff = data.get("diff")
+        if isinstance(diff, dict) and "track_failures" in diff:
+            # Keep the existing size bound on the card result and bound the added
+            # diagnostics separately so large comparisons still fit.
+            diff = diff.copy()
+            failures = _json(diff.pop("track_failures"))
+            summary = _json({**data, "diff": diff})
+            payload = self.conn.execute(
+                "SELECT json_set(?, '$.diff.track_failures', json(?))",
+                (summary, failures),
+            ).fetchone()[0]
+        else:
+            payload = _json(data)
         self.conn.execute(
             "INSERT OR REPLACE INTO run_cards VALUES(?,?,?,?,?)",
-            (run_id, connection_id, card_id, outcome, _json(data)),
+            (run_id, connection_id, card_id, outcome, payload),
         )
 
     def enqueue_or_get(self, request):
@@ -306,6 +359,43 @@ class StateDB:
                 ),
             )
             return request.id, True, False
+
+    def request_connection_preview(self, now):
+        """Request a full preview inside the connection update transaction."""
+        ready = self.conn.execute(
+            """SELECT provider FROM connections
+               WHERE provider IN ('spotify','yoto') AND status!='disconnected'
+               GROUP BY provider HAVING COUNT(*)=1 AND MAX(status)='connected'"""
+        ).fetchall()
+        if len(ready) != 2:
+            return False
+        # A queued full preview will read the connections after this transaction.
+        if self.conn.execute(
+            """SELECT 1 FROM runs WHERE status='queued' AND mode='preview'
+               AND target='null'"""
+        ).fetchone():
+            return True
+        self.conn.execute(
+            """INSERT INTO metadata(key,value) VALUES('pending_connection_preview',?)
+               ON CONFLICT(key) DO UPDATE SET value=excluded.value""",
+            (str(now),),
+        )
+        self._promote_connection_preview()
+        return True
+
+    def _promote_connection_preview(self):
+        # Preserve the single active run while retaining a refresh requested behind it.
+        inserted = self.conn.execute(
+            """INSERT INTO runs(id,trigger,mode,target,requested_at,status)
+               SELECT ?, 'connection', 'preview', 'null', CAST(value AS INTEGER), 'queued'
+               FROM metadata WHERE key='pending_connection_preview'
+               AND NOT EXISTS (SELECT 1 FROM runs WHERE status IN ('queued','running'))""",
+            (str(uuid.uuid4()),),
+        ).rowcount
+        if inserted:
+            self.conn.execute(
+                "DELETE FROM metadata WHERE key='pending_connection_preview'"
+            )
 
     def queued_run(self):
         from .contracts import RunRequest
@@ -355,13 +445,17 @@ class StateDB:
                     "INSERT INTO metadata(key,value) SELECT 'last_successful_sync',? FROM runs WHERE id=? AND mode='sync' ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                     (str(now or int(time.time())), run_id),
                 )
+            if changed:
+                self._promote_connection_preview()
             return bool(changed)
 
     def recover_running(self, now):
-        self.conn.execute(
-            "UPDATE runs SET status='interrupted',reason='interrupted',finished_at=? WHERE status='running'",
-            (now,),
-        )
+        with self.transaction():
+            self.conn.execute(
+                "UPDATE runs SET status='interrupted',reason='interrupted',finished_at=? WHERE status='running'",
+                (now,),
+            )
+            self._promote_connection_preview()
 
     def read_schedule(self):
         return dict(self.conn.execute("SELECT * FROM schedule WHERE id=1").fetchone())

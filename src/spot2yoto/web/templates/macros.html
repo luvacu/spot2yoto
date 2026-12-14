@@ -1,15 +1,15 @@
 {% macro csrf() -%}<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">{%- endmacro %}
-{% macro badge(value) -%}<span class="badge {{ value }}">{{ value|replace('_',' ')|capitalize }}</span>{%- endmacro %}
+{% macro badge(value) -%}<span class="badge {{ value }}">{{ 'Partial success' if value == 'partial' else value|replace('_',' ')|capitalize }}</span>{%- endmacro %}
 {% macro passwords() %}
 <label>New password<input required type="password" name="password" maxlength="1024" autocomplete="new-password"></label>
 <label>Repeat password<input required type="password" name="password_confirm" maxlength="1024" autocomplete="new-password"></label>
 {% endmacro %}
-{% macro actions(account='',card='') %}
+{% macro actions(account='',card='',sync_only=false) %}
 <form class="actions" action="/runs" method="post">{{ csrf() }}
 {% if account %}<input type="hidden" name="account_id" value="{{ account }}">{% endif %}
 {% if card %}<input type="hidden" name="card_id" value="{{ card }}">{% endif %}
-<button class="secondary" name="mode" value="preview">Preview</button>
-<button name="mode" value="sync">Sync now</button>
+{% if not sync_only %}<button class="secondary" name="mode" value="preview">Preview</button>{% endif %}
+<button name="mode" value="sync">{{ 'Sync' if sync_only else 'Sync now' }}</button>
 </form>
 {% endmacro %}
 {% macro history(rows) %}
@@ -20,22 +20,104 @@
 </a>
 {% else %}<p class="empty">No runs yet. Start with a preview to check your cards.</p>{% endfor %}
 {% endmacro %}
-{% macro diff(changes) %}
-{% if changes %}
-{% if changes.added is defined %}<p>{{ changes.added|length }} additions · {{ changes.removed|length }} removals{% if changes.order_changed %} · Order changed{% endif %}</p>{% endif %}
-{% for key,label in [('before','Current'),('after','Proposed')] %}
-{% if changes[key ~ '_titles'] is defined %}
-<details {% if changes.review_id %}open{% endif %}><summary>{{ label }} · {{ changes[key ~ '_title'] }}</summary>
-<ol>{% for title in changes[key ~ '_titles'] %}<li>{{ title }}</li>{% else %}<li>Empty</li>{% endfor %}</ol></details>
-{% endif %}{% endfor %}
-{% for key in ['added','removed'] %}{% if changes[key] %}
-<details><summary>{{ key|capitalize }} tracks</summary><ol>{% for track in changes[key] %}<li>{{ changes.get('track_titles',{}).get(track,track) }}</li>{% endfor %}</ol></details>
-{% endif %}{% endfor %}
-{% if changes.review_id %}
-<p class="notice">This change needs your approval. Check the track list before replacing the content on Yoto. Approval expires in 15 minutes.</p>
-<form action="/reviews/{{ changes.review_id }}/apply" method="post">{{ csrf() }}
-<label class="check"><input type="checkbox" required name="confirm" value="yes"> Replace the content on this card</label>
-<button>Apply reviewed changes</button></form>
+{% macro track_cell(track, change, card_title=false, outcome=none, track_id=none, youtube_links={}, save_url=none, cell_id=none, saved=false, pending=false, failure_reason=none, mismatch=none, duration_url=none, approved_duration=none) %}
+{% if track %}
+<td class="diff-{{ change }}">
+  <div class="diff-line"{% if cell_id %} id="{{ cell_id }}"{% endif %}>
+    {% if track[0] %}<span class="diff-number">{{ track[0] }}</span>{% endif %}
+    <span class="diff-sign" aria-hidden="true">{{ {'removed': '−', 'added': '+'}.get(change, '') }}</span>
+    <div>
+      {% if card_title %}<span class="diff-title-label">{{ change|capitalize }} card title</span>
+      {% elif change != 'context' %}<span class="visually-hidden">{{ change|capitalize }} </span>{% endif %}
+      {{ track[1] or ('Untitled card' if card_title else 'Untitled track') }}
+      {% if outcome %}
+        <span class="badge diff-outcome {{ {'succeeded': 'success', 'failed': 'failed', 'unconfirmed': 'blocked'}[outcome] }}">
+          <span aria-hidden="true">{{ {'succeeded': '✓', 'failed': '×', 'unconfirmed': '?'}[outcome] }}</span>
+          {{ outcome|capitalize }}
+        </span>
+      {% endif %}
+      {% if failure_reason %}<p class="diff-failure">{{ failure_reason }}</p>{% endif %}
+      {% if track_id in youtube_links %}
+        {% set video_id = youtube_links[track_id] %}
+        {% if duration_url and mismatch and video_id and mismatch.video_id in (none, video_id) %}
+          {% if approved_duration == mismatch.duration_ms %}
+            <p class="diff-pending">Length difference allowed on future syncs</p>
+          {% else %}
+            <form method="post" action="{{ duration_url }}" class="diff-duration-action">
+              {{ csrf() }}
+              <input type="hidden" name="position" value="{{ track[0] }}">
+              <input type="hidden" name="video_id" value="{{ video_id }}">
+              <input type="hidden" name="diff_cell" value="{{ cell_id }}">
+              <button type="submit" class="secondary" aria-label="Allow different length for {{ track[1] }}">Allow different length</button>
+            </form>
+          {% endif %}
+        {% endif %}
+        <div class="diff-youtube">
+          {% if video_id %}<a href="{{ youtube_watch_url(video_id) }}" target="_blank" rel="noopener">YouTube</a>
+          {% else %}<span>No saved video</span>{% endif %}
+          {% if save_url %}
+          <button type="button" class="link" data-youtube-edit data-title="{{ track[1] }}" data-video-id="{{ video_id or '' }}"
+                  data-save-url="{{ save_url }}" data-track-id="{{ track_id }}" aria-label="Edit {{ track[1] }}">
+            Edit
+          </button>
+          {% endif %}
+        </div>
+      {% endif %}
+      {% if pending %}<span class="diff-pending">Replacement pending</span>{% endif %}
+      {% if saved %}<p class="diff-saved" role="status">YouTube link saved. The next sync will try this video without comparing lengths.</p>{% endif %}
+    </div>
+  </div>
+</td>
+{% else %}<td class="diff-gap"></td>{% endif %}
+{% endmacro %}
+{% macro track_diff(comparison, youtube_links, save_url, diff_id, pending_audio=(), youtube_notices=(), duration_url=none, automatic_duration_approvals={}) %}
+<div class="track-diff">
+  {% if comparison.unchanged %}<p class="diff-notice">No changes to the card title or track list.</p>{% endif %}
+  <div class="diff-scroll" role="region" aria-label="Track comparison" tabindex="0">
+    <table class="diff-table" aria-label="Side-by-side track diff">
+      <thead><tr>
+        <th scope="col">Before <span>{{ comparison.before_count }} {{ 'track' if comparison.before_count == 1 else 'tracks' }}</span></th>
+        <th scope="col">{{ comparison.after_label }} <span>{{ comparison.after_count }} {{ 'track' if comparison.after_count == 1 else 'tracks' }}</span></th>
+      </tr></thead>
+      <tbody>
+      {% if comparison.title_change %}
+        <tr class="diff-title">
+          {{ track_cell((none, comparison.title_change[0]), 'removed', card_title=true) }}
+          {{ track_cell((none, comparison.title_change[1]), 'added', card_title=true, outcome=comparison.title_outcome) }}
+        </tr>
+      {% endif %}
+      {% for changed, before, after in comparison.rows %}
+        {% set before_cell = diff_id ~ '-before-' ~ before[0] if before else none %}
+        {% set after_cell = diff_id ~ '-after-' ~ after[0] if after else none %}
+        {% set after_track = comparison.after_track_ids[after[0]-1]|default(none) if after else none %}
+        <tr>
+          {{ track_cell(before, 'removed' if changed else 'context', outcome=comparison.before_outcomes.get(before[0]) if before else none,
+                        track_id=comparison.before_track_ids[before[0]-1]|default(none) if before else none, youtube_links=youtube_links, save_url=save_url,
+                        cell_id=before_cell, saved=before_cell in youtube_notices) }}
+          {{ track_cell(after, 'added' if changed else 'context', outcome=comparison.after_outcomes.get(after[0]) if after else none,
+                        track_id=after_track, youtube_links=youtube_links, save_url=save_url,
+                        cell_id=after_cell, saved=after_cell in youtube_notices, pending=after_track in pending_audio,
+                        failure_reason=comparison.after_failure_reasons.get(after[0]) if after else none,
+                        mismatch=comparison.duration_mismatches.get(after[0]) if after else none,
+                        duration_url=duration_url if after_track in automatic_duration_approvals else none,
+                        approved_duration=automatic_duration_approvals.get(after_track)) }}
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% if comparison.truncated %}<p class="diff-notice">Only the first {{ comparison.visible_limit }} tracks from each side are compared.</p>{% endif %}
+</div>
+{% endmacro %}
+{% macro diff(comparison, youtube_links, save_url, diff_id, pending_audio=(), youtube_notices=(), sync_target=none, review_id=none, duration_url=none, automatic_duration_approvals={}) %}
+{% if comparison %}
+{{ track_diff(comparison, youtube_links, save_url, diff_id, pending_audio, youtube_notices, duration_url, automatic_duration_approvals) }}
+{% if sync_target %}{{ actions(*sync_target, sync_only=true) }}{% endif %}
 {% endif %}
+{% if review_id %}
+<p class="notice">Check the track list before restoring this version on Yoto. Approval expires in 15 minutes.</p>
+<form action="/reviews/{{ review_id }}/apply" method="post">{{ csrf() }}
+<label class="check"><input type="checkbox" required name="confirm" value="yes"> Replace the content on this card</label>
+<button>Restore this version</button></form>
 {% endif %}
 {% endmacro %}

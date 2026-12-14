@@ -9,7 +9,7 @@ from unittest.mock import patch
 import httpx
 import pytest
 
-from spot2yoto.exceptions import YotoAPIError
+from spot2yoto.exceptions import TranscodeError, YotoAPIError
 from spot2yoto.models import (
     YotoChapter,
     YotoContentPayload,
@@ -32,6 +32,42 @@ class TestFileSha256:
         f.write_bytes(b"")
         expected = hashlib.sha256(b"").hexdigest()
         assert file_sha256(f) == expected
+
+
+@pytest.mark.parametrize(
+    ("digest", "valid"),
+    [
+        ("-_Ab" * 10 + "cdE", True),
+        ("a" * 64, True),
+        ("a" * 42, False),
+        ("a" * 42 + "/", False),
+    ],
+)
+def test_poll_transcode_preserves_yoto_digest(digest, valid):
+    response = httpx.Response(
+        200,
+        json={
+            "transcode": {
+                "transcodedSha256": digest,
+                "transcodedInfo": {
+                    "duration": 79,
+                    "fileSize": 736_198,
+                    "channels": "mono",
+                    "format": "opus",
+                },
+            }
+        },
+    )
+    with (
+        YotoClient(lambda _: "fixture") as client,
+        patch.object(client._client, "get", return_value=response),
+    ):
+        if valid:
+            result = client.poll_transcode("upload", interval=0, max_attempts=1)
+            assert result.transcoded_sha256 == digest
+        else:
+            with pytest.raises(TranscodeError, match="Invalid transcode metadata"):
+                client.poll_transcode("upload", interval=0, max_attempts=1)
 
 
 class TestBuildContentBody:

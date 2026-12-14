@@ -49,7 +49,7 @@ def peer(monkeypatch):
                         "refresh_token": "oauth-refresh-secret",
                         "token_type": "Bearer",
                         "expires_in": 3600,
-                        "scope": "user:content:manage offline_access",
+                        "scope": "user:content:view user:content:manage offline_access",
                     }
                 )
             if grant == "refresh_token":
@@ -171,13 +171,10 @@ def test_provider_http_boundaries(peer, tmp_path, monkeypatch, caplog):
         ).status_code
         == 303
     )
-    assert (
-        browser.post(
-            "/connections/settings", data={"provider": "yoto", "client_id": "client-id"}
-        ).status_code
-        == 303
+    start = browser.post(
+        "/connections/settings", data={"provider": "yoto", "client_id": "client-id"}
     )
-    start = browser.post("/connections/yoto/start")
+    assert start.status_code == 303
     query = parse_qs(urlsplit(start.location).query)
     assert query["code_challenge_method"] == ["S256"]
     callback = browser.get(
